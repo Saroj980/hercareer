@@ -1,0 +1,53 @@
+✔ Canonical URL drops tracking while retaining IDs (1.172547ms)
+✔ Deduplicate company and title, permit updates (1.049852ms)
+✔ Reject non-HTTPS and credentials (4.353661ms)
+✔ NPT midnight (0.093752ms)
+✔ Flags override match (0.342045ms)
+✔ No draft or evidence with unverified profile or conflicting degree (2.665077ms)
+✔ Required gaps and unsupported tool never added (11.792211ms)
+✔ Manual prompt omits contact details and learning tasks (0.442597ms)
+✔ Interview and application dates checked (0.50394ms)
+✔ No arbitrary sending or unapproved document commands (0.89559ms)
+✔ Session expiry, purpose, tamper and key rotation (17.51818ms)
+✔ Only allow the verified owner, reject mismatched origin (1.344717ms)
+✔ Restored profiles require review and no Google connections survive (4.261312ms)
+✔ Starter job leads are valid and remain unverified (0.254063ms)
+✔ A learning label cannot be turned into a skill by confirming the profile (0.155935ms)
+✔ Source adapter identifies exact host, supports external employers (0.133481ms)
+✔ Low pay is a reason to check, not an exclusion (0.422346ms)
+✔ Apps Script verifies signed payload, owner, freshness and tampering (3.855291ms)
+✔ Forwarded format fails closed and deduplicates (2.281279ms)
+✔ Spreadsheet formula guard and private connections (2.778668ms)
+✔ In-memory Sheet round trip, stale writes and retry safety (4.753114ms)
+ℹ tests 21
+ℹ suites 0
+ℹ pass 21
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 424.188724
+▲ Next.js 16.5.2 (webpack)
+✓ Running next.config.ts took 57ms
+
+  Creating an optimized production build ...
+✓ Compiled successfully in 3.5s
+  Running TypeScript ...
+  Finished TypeScript in 2.5s ...
+  Collecting page data using 7 workers ...
+  Generating static pages using 7 workers (0/3) ...
+✓ Generating static pages using 7 workers (3/3) in 301ms
+  Finalizing page optimization ...
+  Collecting build traces ...
+
+Route (app)
+┌ ƒ /
+├ ○ /_not-found
+├ ƒ /admin
+├ ƒ /api/auth/[step]
+└ ƒ /api/workspace
+
+
+○  (Static)   prerendered as static content
+ƒ  (Dynamic)  server-rendered on demand
+

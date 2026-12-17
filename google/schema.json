@@ -1,0 +1,257 @@
+{
+  "workbook": "HerCareer_AI_Database",
+  "root": "HerCareer_AI",
+  "tables": {
+    "Candidates": [
+      "candidate_id",
+      "full_name",
+      "location",
+      "phone_private",
+      "email_private",
+      "preferred_locations",
+      "work_modes",
+      "salary_text",
+      "profile_verified",
+      "languages",
+      "training",
+      "weekly_goal",
+      "original_drive_file_id",
+      "master_doc_file_id",
+      "created_at",
+      "updated_at"
+    ],
+    "Education": [
+      "education_id",
+      "candidate_id",
+      "qualification",
+      "institution",
+      "years",
+      "verification_status",
+      "created_at",
+      "updated_at"
+    ],
+    "Experience": [
+      "experience_id",
+      "candidate_id",
+      "employer",
+      "job_title",
+      "location",
+      "dates",
+      "responsibilities_verified",
+      "verification_status",
+      "position",
+      "created_at",
+      "updated_at"
+    ],
+    "Skills": [
+      "skill_id",
+      "candidate_id",
+      "skill_name",
+      "proficiency",
+      "evidence",
+      "status",
+      "position",
+      "created_at",
+      "updated_at"
+    ],
+    "Job_Listings": [
+      "job_id",
+      "source_name",
+      "source_url",
+      "company",
+      "title",
+      "location",
+      "work_mode",
+      "salary_text",
+      "description",
+      "posted_date",
+      "closing_date",
+      "collected_at",
+      "status",
+      "duplicate_key",
+      "url_key",
+      "authenticity_status",
+      "gmail_message_id",
+      "created_at",
+      "updated_at"
+    ],
+    "Job_Matches": [
+      "match_id",
+      "job_id",
+      "candidate_id",
+      "evidence_summary",
+      "strengths",
+      "gaps",
+      "suitability_band",
+      "reviewed_at",
+      "created_at",
+      "updated_at"
+    ],
+    "Applications": [
+      "application_id",
+      "job_id",
+      "candidate_id",
+      "cv_drive_file_id",
+      "cover_letter_drive_file_id",
+      "application_date",
+      "status",
+      "follow_up_date",
+      "notes",
+      "channel",
+      "recruiter",
+      "created_at",
+      "updated_at"
+    ],
+    "CV_Versions": [
+      "cv_version_id",
+      "candidate_id",
+      "job_id",
+      "drive_file_id",
+      "doc_file_id",
+      "version_date",
+      "factuality_reviewed",
+      "kind",
+      "created_at",
+      "updated_at"
+    ],
+    "Cover_Letters": [
+      "cover_letter_id",
+      "candidate_id",
+      "job_id",
+      "drive_file_id",
+      "doc_file_id",
+      "version_date",
+      "approved",
+      "kind",
+      "created_at",
+      "updated_at"
+    ],
+    "Learning_Plan": [
+      "learning_id",
+      "candidate_id",
+      "skill",
+      "reason",
+      "resource_url",
+      "progress_status",
+      "target_date",
+      "evidence",
+      "created_at",
+      "updated_at"
+    ],
+    "Interviews": [
+      "interview_id",
+      "application_id",
+      "job_id",
+      "interview_date",
+      "interview_time",
+      "format",
+      "questions",
+      "preparation_notes",
+      "outcome",
+      "doc_file_id",
+      "created_at",
+      "updated_at"
+    ],
+    "Search_Settings": [
+      "setting_id",
+      "candidate_id",
+      "keyword_group",
+      "locations",
+      "work_modes",
+      "frequency",
+      "enabled",
+      "created_at",
+      "updated_at"
+    ],
+    "Integrations": [
+      "integration_id",
+      "candidate_id",
+      "provider",
+      "connection_status",
+      "scopes_summary",
+      "connected_at",
+      "last_sync_at",
+      "created_at",
+      "updated_at"
+    ],
+    "Automation_Logs": [
+      "log_id",
+      "task_name",
+      "started_at",
+      "completed_at",
+      "status",
+      "records_processed",
+      "error_summary",
+      "created_at",
+      "updated_at"
+    ]
+  },
+  "rules": {
+    "Job_Listings.status": [
+      "New",
+      "Saved",
+      "Preparing",
+      "Applied",
+      "Screening",
+      "Interview",
+      "Offer",
+      "Rejected",
+      "Withdrawn"
+    ],
+    "Job_Listings.work_mode": [
+      "On-site",
+      "Hybrid",
+      "Remote",
+      "Unspecified"
+    ],
+    "Job_Listings.authenticity_status": [
+      "reviewed",
+      "unverified"
+    ],
+    "Applications.status": [
+      "Preparing",
+      "Applied",
+      "Screening",
+      "Interview",
+      "Offer",
+      "Rejected",
+      "Withdrawn"
+    ],
+    "Education.verification_status": [
+      "verified",
+      "to_verify"
+    ],
+    "Experience.verification_status": [
+      "verified",
+      "to_verify"
+    ],
+    "Skills.status": [
+      "verified",
+      "learning",
+      "to_verify"
+    ],
+    "Learning_Plan.progress_status": [
+      "To do",
+      "Learning",
+      "Complete"
+    ],
+    "Integrations.connection_status": [
+      "connected",
+      "disconnected"
+    ],
+    "Automation_Logs.status": [
+      "ok",
+      "failed",
+      "skipped"
+    ]
+  },
+  "folders": [
+    "Master_Profile",
+    "Original_CV",
+    "Generated_CVs",
+    "Cover_Letters",
+    "Certificates",
+    "Interview_Preparation",
+    "Reports"
+  ]
+}

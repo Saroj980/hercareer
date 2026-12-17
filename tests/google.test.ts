@@ -1,0 +1,324 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { sample } from "../lib/sample";
+import {
+  parseQuickJobImport,
+  sources,
+  roleSearches,
+  profileSchema,
+} from "../lib/model";
+import { assess, generate, manual, trackMeta } from "../lib/match";
+import { account, nonce, seal, unpack } from "../lib/security";
+import { oauthConfigured, sealTokenState } from "../lib/server";
+import {
+  hasDriveScope,
+  hasGmailScope,
+  provisionWorkspace,
+  readGoogleWorkspace,
+  executeGoogleCommand,
+  type GoogleTokenState,
+} from "../lib/google";
+import schema from "../google/schema.json";
+
+test("Self-service OAuth mode works without SCRIPT_URL or locked CANDIDATE_EMAIL", () => {
+  const prev = { ...process.env };
+  try {
+    process.env.DEMO_MODE = "false";
+    process.env.GOOGLE_CLIENT_ID = "client-123";
+    process.env.GOOGLE_CLIENT_SECRET = "secret-456";
+    process.env.SESSION_SECRET = nonce();
+    delete process.env.SCRIPT_URL;
+    delete process.env.SCRIPT_SECRET;
+    delete process.env.CANDIDATE_EMAIL;
+
+    assert.ok(oauthConfigured());
+    assert.ok(account("anisha@example.org", true));
+    assert.ok(!account("anisha@example.org", false));
+  } finally {
+    process.env = prev;
+  }
+});
+
+test("Quick job paste extracts structured [HerCareer] Job fields and URLs", () => {
+  const parsed = parseQuickJobImport(
+    "Title: Customer Success Associate\nCompany: eSewa\nLocation: Pulchowk, Lalitpur\nMode: Hybrid\nURL: https://esewa.com.np/careers/cs-1\nHandle customer tickets and CRM updates.",
+  );
+  assert.equal(parsed.title, "Customer Success Associate");
+  assert.equal(parsed.company, "eSewa");
+  assert.equal(parsed.location, "Pulchowk, Lalitpur");
+  assert.equal(parsed.mode, "Hybrid");
+  assert.equal(parsed.source, "eSewa");
+  assert.equal(parsed.description, "Handle customer tickets and CRM updates.");
+});
+
+test("All PDF Section 9 sources and Section 13 role keywords are present", () => {
+  const names = sources.map(([n]) => n);
+  for (const required of [
+    "Merojob",
+    "Kumari Job",
+    "JobsNepal",
+    "JobAxle",
+    "Rolling Nexus",
+    "LinkedIn Jobs",
+    "WorldLink",
+    "Vianet",
+    "DishHome",
+    "Subisu",
+    "Leapfrog",
+    "F1Soft Group",
+    "Deerwalk",
+    "Cotiviti",
+    "CloudFactory",
+    "Verisk",
+    "LogPoint",
+    "Daraz",
+    "eSewa",
+    "Khalti",
+    "Public Service Commission",
+  ]) {
+    assert.ok(names.includes(required), `Missing source: ${required}`);
+  }
+  assert.ok(roleSearches.includes("HR/Admin Assistant"));
+  assert.ok(roleSearches.includes("Service Desk Associate"));
+  assert.ok(roleSearches.includes("E-commerce Operations Executive"));
+});
+
+test("Learning skills remain separated from CV claims while appearing in Master profile", () => {
+  const d = sample();
+  const p = profileSchema.parse({
+    ...d.profile,
+    learningSkills: "Jira Service Management, Power BI basics",
+  });
+  const baseCv = generate("CV", p, undefined, "customer_success");
+  assert.ok(baseCv.includes("TARGET TRACK"));
+  assert.ok(!baseCv.includes("Power BI"));
+  assert.ok(!baseCv.includes("Jira Service Management"));
+
+  const opsCv = generate("CV", p, undefined, "operations_admin");
+  assert.ok(opsCv.includes(trackMeta.operations_admin.title));
+
+  const itCv = generate("CV", p, undefined, "junior_it");
+  assert.ok(itCv.includes(trackMeta.junior_it.title));
+
+  const master = generate("Master", p);
+  assert.ok(master.includes("SKILLS IN PROGRESS"));
+  assert.ok(master.includes("Power BI basics"));
+
+  const job = {
+    ...d.jobs[0],
+    description: "Customer service required. Jira preferred. SQL required.",
+  };
+  const a = assess(job, p);
+  assert.equal(a.items.find((x) => x.name === "Customer service")?.category, "Demonstrated");
+  assert.equal(a.items.find((x) => x.name === "Jira")?.category, "Transferable");
+  assert.equal(a.items.find((x) => x.name === "SQL")?.category, "Missing essential");
+
+  const prompt = manual.prepare(job, p);
+  assert.ok(prompt.includes("A. Vacancy analysis"));
+  assert.ok(!prompt.includes("@"));
+});
+
+test("Encrypted Google token state preserves scopes and rejects tampering", async () => {
+  process.env.SESSION_SECRET = nonce();
+  const st: GoogleTokenState = {
+    email: "candidate@example.org",
+    accessToken: "ya29.test",
+    refreshToken: "1//refresh",
+    expiresAt: Date.now() + 3600000,
+    scopes: "openid email https://www.googleapis.com/auth/drive.file",
+    sheetsOn: true,
+    driveOn: true,
+    gmailOn: false,
+    rootId: "folder-root",
+    sheetId: "sheet-1",
+  };
+  assert.ok(hasDriveScope(st.scopes));
+  assert.ok(!hasGmailScope(st.scopes));
+  const token = await sealTokenState(st);
+  const unpacked = await unpack(token, "gtokens");
+  assert.equal(unpacked?.rootId, "folder-root");
+  assert.equal(await unpack(token + "x", "gtokens"), null);
+  assert.equal(await unpack(await seal({ email: "x" }, "other", 60), "gtokens"), null);
+});
+
+test("Self-service Google provisioner creates 7 folders, 4 templates, 14-tab sheet and syncs profile/jobs", async () => {
+  const realFetch = globalThis.fetch;
+  const driveFiles: Record<string, any> = {};
+  const sheetTabs: Record<string, string[][]> = {};
+  for (const t of Object.keys(schema.tables)) sheetTabs[t] = [];
+  let seq = 1;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = (init?.method || "GET").toUpperCase();
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+
+    // Drive list
+    if (url.startsWith("https://www.googleapis.com/drive/v3/files?") && method === "GET") {
+      const q = new URL(url).searchParams.get("q") || "";
+      const list = Object.values(driveFiles).filter((f) => {
+        if (q.includes("in parents")) {
+          const parentMatch = /'([^']+)' in parents/.exec(q);
+          return parentMatch && (f.parents || []).includes(parentMatch[1]);
+        }
+        if (q.includes("hercareer' and value='root'")) {
+          return f.appProperties?.hercareer === "root";
+        }
+        return false;
+      });
+      return Response.json({ files: list });
+    }
+
+    // Drive create folder / template doc
+    if (url.startsWith("https://www.googleapis.com/drive/v3/files?fields=id") && method === "POST") {
+      const id = "id-" + seq++;
+      driveFiles[id] = { id, ...body };
+      return Response.json({ id });
+    }
+
+    // Drive patch metadata
+    if (url.startsWith("https://www.googleapis.com/drive/v3/files/") && method === "PATCH") {
+      const id = url.split("/files/")[1].split("?")[0];
+      if (driveFiles[id]) {
+        driveFiles[id].parents = [new URL(url).searchParams.get("addParents")];
+      }
+      return Response.json({ id });
+    }
+
+    // Docs batchUpdate
+    if (url.startsWith("https://docs.googleapis.com/v1/documents/")) {
+      return Response.json({});
+    }
+
+    // Get spreadsheet metadata
+    if (url.startsWith("https://sheets.googleapis.com/v4/spreadsheets/") && method === "GET" && url.includes("fields=sheets.properties")) {
+      return Response.json({
+        sheets: Object.keys(schema.tables).map((t, idx) => ({
+          properties: { title: t, sheetId: idx + 1 },
+        })),
+      });
+    }
+
+    // Create spreadsheet
+    if (url === "https://sheets.googleapis.com/v4/spreadsheets" && method === "POST") {
+      const id = "sheet-" + seq++;
+      driveFiles[id] = {
+        id,
+        name: body.properties.title,
+        mimeType: "application/vnd.google-apps.spreadsheet",
+        parents: [],
+      };
+      return Response.json({
+        spreadsheetId: id,
+        sheets: body.sheets.map((s: any, idx: number) => ({
+          properties: { title: s.properties.title, sheetId: idx + 1 },
+        })),
+      });
+    }
+
+    // Sheets batchUpdate (formatting/validation)
+    if (url.includes(":batchUpdate") && url.includes("sheets.googleapis.com")) {
+      return Response.json({ replies: [] });
+    }
+
+    // Sheets values:batchGet
+    if (url.includes("/values:batchGet")) {
+      const ranges = new URL(url).searchParams.getAll("ranges");
+      return Response.json({
+        valueRanges: ranges.map((r) => {
+          const tab = r.split("!")[0];
+          return { values: sheetTabs[tab] || [] };
+        }),
+      });
+    }
+
+    // Sheets values:batchUpdate (headers)
+    if (url.includes("/values:batchUpdate")) {
+      return Response.json({});
+    }
+
+    // Sheets clear
+    if (url.includes(":clear") && method === "POST") {
+      const tab = decodeURIComponent(url.split("/values/")[1].split("!")[0]);
+      sheetTabs[tab] = [];
+      return Response.json({});
+    }
+
+    // Sheets PUT range
+    if (url.includes("sheets.googleapis.com") && method === "PUT") {
+      const part = decodeURIComponent(url.split("/values/")[1].split("?")[0]);
+      const tab = part.split("!")[0];
+      const rowMatch = /!A(\d+):/.exec(part);
+      const startRow = rowMatch ? Number(rowMatch[1]) - 2 : 0;
+      const vals: string[][] = body.values || [];
+      vals.forEach((row, i) => {
+        sheetTabs[tab][startRow + i] = row;
+      });
+      return Response.json({});
+    }
+
+    throw new Error("Unexpected fetch: " + method + " " + url);
+  }) as typeof fetch;
+
+  try {
+    const baseState: GoogleTokenState = {
+      email: "anisha@example.org",
+      accessToken: "ya29.mock",
+      refreshToken: "1//mock",
+      expiresAt: Date.now() + 3600000,
+      scopes: "openid email https://www.googleapis.com/auth/drive.file",
+      sheetsOn: false,
+      driveOn: false,
+      gmailOn: false,
+    };
+
+    const prov = await provisionWorkspace(baseState);
+    assert.ok(prov.state.rootId);
+    assert.ok(prov.state.sheetId);
+    assert.equal(Object.keys(prov.folders).length, 7);
+    assert.equal(Object.keys(prov.templates).length, 4);
+
+    const initialRead = await readGoogleWorkspace(prov.state, {});
+    assert.equal(initialRead.data.connections.Sheets, true);
+    assert.equal(initialRead.data.connections.Drive, true);
+    assert.ok(initialRead.data.driveLinks?.sheet?.includes(prov.state.sheetId!));
+
+    const d = sample();
+    const profileWithLearning = {
+      ...d.profile,
+      learningSkills: "Basic networking",
+    };
+    const afterProfile = await executeGoogleCommand(
+      prov.state,
+      {
+        type: "profile",
+        value: profileWithLearning,
+        revision: initialRead.data.revision,
+        requestId: "req-1",
+      },
+      {},
+    );
+    assert.equal(afterProfile.data.profile.name, d.profile.name);
+    assert.equal(afterProfile.data.profile.learningSkills, "Basic networking");
+    assert.ok(
+      sheetTabs.Skills.some((r) => r[2] === "Basic networking" && r[5] === "learning"),
+    );
+
+    const afterJob = await executeGoogleCommand(
+      afterProfile.state,
+      {
+        type: "job",
+        value: d.jobs[0],
+        urlKey: "example.org/jobs/0",
+        pairKey: "luma digital|customer success associate",
+        revision: afterProfile.data.revision,
+        requestId: "req-2",
+      },
+      {},
+    );
+    assert.equal(afterJob.data.jobs.length, 1);
+    assert.equal(afterJob.data.jobs[0].title, d.jobs[0].title);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
