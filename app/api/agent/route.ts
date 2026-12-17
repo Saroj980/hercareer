@@ -23,6 +23,7 @@ import {
   callGemini,
   fetchPublicJobPage,
   searchJobsWithGemini,
+  scanPublicFeedOrCareerPage,
 } from "../../../lib/agent";
 
 export const maxDuration = 60;
@@ -31,6 +32,11 @@ const bodySchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("extract_url"),
     url: link,
+  }),
+  z.object({
+    action: z.literal("scan_feed"),
+    url: link,
+    autoSave: z.boolean().default(true),
   }),
   z.object({
     action: z.literal("search_jobs"),
@@ -79,8 +85,7 @@ export async function POST(req: Request) {
       return Response.json({ ok: true, ...result });
     }
 
-    // search_jobs
-    if (!apiKey) {
+    if (parsed.data.action === "search_jobs" && !apiKey) {
       return Response.json(
         {
           error: true,
@@ -95,11 +100,27 @@ export async function POST(req: Request) {
     let currentData: Data = initial.data;
     let updatedTokens = initial.updatedTokens;
 
-    const { jobs: found, groundingSources } = await searchJobsWithGemini(
-      apiKey,
-      currentData.profile,
-      parsed.data.query,
-    );
+    let found: Job[] = [];
+    let groundingSources: { title: string; url: string }[] = [];
+    let blockedReason: string | undefined;
+
+    if (parsed.data.action === "scan_feed") {
+      const scanRes = await scanPublicFeedOrCareerPage(
+        parsed.data.url,
+        currentData.profile,
+        apiKey,
+      );
+      found = scanRes.jobs;
+      blockedReason = scanRes.blockedReason;
+    } else {
+      const searchRes = await searchJobsWithGemini(
+        apiKey!,
+        currentData.profile,
+        parsed.data.query,
+      );
+      found = searchRes.jobs;
+      groundingSources = searchRes.groundingSources;
+    }
 
     const existing = [...currentData.jobs];
     const fresh: Job[] = [];
@@ -153,6 +174,7 @@ export async function POST(req: Request) {
       skipped,
       discovered: fresh,
       groundingSources,
+      blockedReason,
       data: currentData,
     });
     if (updatedTokens) {

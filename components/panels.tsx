@@ -1798,6 +1798,42 @@ export function AgentPanel({ c }: { c: Controls }) {
     }
   }
 
+  const [feedUrl, setFeedUrl] = useState("https://www.lftechnology.com/careers");
+
+  async function scanCareerFeed() {
+    if (busy || !feedUrl.trim()) return;
+    setBusy(true);
+    setStatusNote("");
+    try {
+      const r = await fetch("/api/agent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "scan_feed",
+          url: feedUrl.trim(),
+          autoSave: c.data.connections.Sheets,
+        }),
+      });
+      const json = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        setStatusNote(json.message || "Could not scan career page.");
+      } else if (json.blockedReason) {
+        setStatusNote(json.blockedReason);
+      } else {
+        if (json.data) c.applyData(json.data);
+        const msg = c.data.connections.Sheets
+          ? `Added ${json.added || 0} new jobs from that page (${json.skipped || 0} duplicates skipped). Review each listing before exporting CVs.`
+          : `Found ${json.discovered?.length || 0} jobs. Connect Sheets in Settings to save them.`;
+        setStatusNote(msg);
+        c.report(msg);
+      }
+    } catch {
+      setStatusNote("Could not reach feed scanner.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function importPublicUrl() {
     if (busy || !publicUrl.trim()) return;
     setBusy(true);
@@ -1848,10 +1884,9 @@ export function AgentPanel({ c }: { c: Controls }) {
         </span>
       </div>
       <p className="muted">
-        Searches publicly accessible Nepal vacancies with Google Search
-        grounding or extracts fields from a public career URL. Every imported
-        listing starts <strong>Unverified</strong> so you can check the original
-        link and deadline before tailoring a CV.
+        Extracts publicly accessible Nepal job listings using free-tier Gemini
+        or RSS/JSON-LD. Every imported listing starts <strong>Unverified</strong>{" "}
+        so you can check the original link and deadline before tailoring a CV.
       </p>
 
       {!c.data.aiReady && (
@@ -1862,13 +1897,82 @@ export function AgentPanel({ c }: { c: Controls }) {
           </Outside>{" "}
           key in{" "}
           <button onClick={() => c.go("Settings")}>Settings</button> to enable
-          live Gemini job search (public URL JSON-LD extraction works without a
+          Gemini HTML extraction and CV drafting (RSS & JSON-LD work without a
           key).
         </div>
       )}
 
       <div className="stack inset">
-        <h3>1. Search live Nepal jobs with Gemini</h3>
+        <h3>1. Scan a public career page or RSS feed (Free Tier)</h3>
+        <div className="wrap">
+          {[
+            ["Leapfrog", "https://www.lftechnology.com/careers"],
+            ["F1Soft", "https://career.f1soft.com/"],
+            ["WorldLink", "https://worldlink.com.np/career/"],
+            ["Vianet", "https://www.vianet.com.np/vacancy/"],
+            ["Deerwalk", "https://deerwalk.com/careers"],
+          ].map(([label, u]) => (
+            <Button
+              key={label}
+              type="button"
+              variant="outline"
+              onClick={() => setFeedUrl(u)}
+            >
+              {label}
+            </Button>
+          ))}
+        </div>
+        <label>
+          Public career page or RSS URL
+          <input
+            type="url"
+            placeholder="https://..."
+            value={feedUrl}
+            onChange={(e) => setFeedUrl(e.target.value)}
+          />
+        </label>
+        <div className="wrap">
+          <Button
+            type="button"
+            disabled={busy || !/^https:\/\//i.test(feedUrl.trim())}
+            onClick={scanCareerFeed}
+          >
+            {busy ? "Scanning public page…" : "Scan Career Page / RSS"}
+          </Button>
+        </div>
+      </div>
+
+      <div className="stack inset">
+        <h3>2. Auto-import a single public job URL (Free Tier)</h3>
+        <div className="pair">
+          <label>
+            Public vacancy URL
+            <input
+              type="url"
+              placeholder="https://..."
+              value={publicUrl}
+              onChange={(e) => setPublicUrl(e.target.value)}
+            />
+          </label>
+        </div>
+        <div className="wrap">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy || !/^https:\/\//i.test(publicUrl.trim())}
+            onClick={importPublicUrl}
+          >
+            {busy ? "Reading link…" : "Fetch & Add Job"}
+          </Button>
+        </div>
+      </div>
+
+      <div className="stack inset">
+        <h3>3. Google Search Grounding (Requires Billing-Enabled AI Studio Key)</h3>
+        <small className="muted">
+          Google often restricts programmatic Google Search grounding on $0 free
+          API keys (HTTP 429). Use options 1 & 2 above for $0 free-tier scanning.
+        </small>
         <div className="wrap">
           {[
             [
@@ -1905,35 +2009,11 @@ export function AgentPanel({ c }: { c: Controls }) {
         <div className="wrap">
           <Button
             type="button"
+            variant="outline"
             disabled={busy || !c.data.aiReady || !query.trim()}
             onClick={runSearch}
           >
-            {busy ? "Scanning live listings…" : "Find & Add Jobs with Gemini"}
-          </Button>
-        </div>
-      </div>
-
-      <div className="stack inset">
-        <h3>2. Auto-import from a public job URL</h3>
-        <div className="pair">
-          <label>
-            Public vacancy URL
-            <input
-              type="url"
-              placeholder="https://..."
-              value={publicUrl}
-              onChange={(e) => setPublicUrl(e.target.value)}
-            />
-          </label>
-        </div>
-        <div className="wrap">
-          <Button
-            type="button"
-            variant="outline"
-            disabled={busy || !/^https:\/\//i.test(publicUrl.trim())}
-            onClick={importPublicUrl}
-          >
-            {busy ? "Reading link…" : "Fetch & Add Job"}
+            {busy ? "Scanning live listings…" : "Search Web with Gemini"}
           </Button>
         </div>
       </div>

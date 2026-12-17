@@ -14,6 +14,7 @@ import {
   extractJobPostingJsonLd,
   fetchPublicJobPage,
   searchJobsWithGemini,
+  scanPublicFeedOrCareerPage,
 } from "../lib/agent";
 import { assess, generate, manual, trackMeta } from "../lib/match";
 import { account, nonce, seal, unpack } from "../lib/security";
@@ -438,6 +439,72 @@ test("Gemini agent SSRF guard, JSON extraction, JSON-LD and search grounding", a
     assert.equal(searched.jobs[0].company, "Khalti");
     assert.equal(searched.jobs[0].checked, false);
     assert.equal(searched.groundingSources.length, 1);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("Public RSS and career page scan works on free tier with flash-lite fallback", async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const u = String(input);
+    if (u === "https://example.org/jobs.rss") {
+      return new Response(
+        `<rss><channel><item><title>Support Associate</title><link>https://example.org/jobs/1</link><description>Handle customer inquiries in Kathmandu.</description></item></channel></rss>`,
+        { status: 200 },
+      );
+    }
+    if (u === "https://example.org/careers") {
+      return new Response(
+        `<html><body><h1>Openings</h1><a href="/careers/crm-1">CRM Executive</a><p>Kathmandu customer operations.</p></body></html>`,
+        { status: 200 },
+      );
+    }
+    if (u.includes("gemini-2.5-flash:generateContent")) {
+      return Response.json({ error: { message: "Free quota exceeded" } }, { status: 429 });
+    }
+    if (u.includes("gemini-2.5-flash-lite:generateContent")) {
+      return Response.json({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify([
+                    {
+                      title: "CRM Executive",
+                      company: "Example Co",
+                      location: "Kathmandu",
+                      mode: "On-site",
+                      url: "https://example.org/careers/crm-1",
+                      description: "Customer operations and CRM updates.",
+                    },
+                  ]),
+                },
+              ],
+            },
+          },
+        ],
+      });
+    }
+    throw new Error("Unexpected URL " + u);
+  }) as typeof fetch;
+
+  try {
+    const rssRes = await scanPublicFeedOrCareerPage(
+      "https://example.org/jobs.rss",
+      sample().profile,
+    );
+    assert.equal(rssRes.jobs.length, 1);
+    assert.equal(rssRes.jobs[0].title, "Support Associate");
+
+    const htmlRes = await scanPublicFeedOrCareerPage(
+      "https://example.org/careers",
+      sample().profile,
+      "AIzaMockKey",
+    );
+    assert.equal(htmlRes.jobs.length, 1);
+    assert.equal(htmlRes.jobs[0].title, "CRM Executive");
   } finally {
     globalThis.fetch = realFetch;
   }
