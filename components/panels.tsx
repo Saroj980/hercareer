@@ -143,6 +143,8 @@ export function JobForm({
 }) {
   const [j, set] = useState<Job>(initial || newJob);
   const [pasteText, setPasteText] = useState("");
+  const [extractBusy, setExtractBusy] = useState(false);
+  const [extractNote, setExtractNote] = useState("");
   const f = (label: string, k: keyof Job, t = "text", req = false, ph = "") =>
     field(
       label,
@@ -152,6 +154,42 @@ export function JobForm({
       req,
       ph,
     );
+  async function fetchFromUrl() {
+    if (!j.url || extractBusy) return;
+    setExtractBusy(true);
+    setExtractNote("");
+    try {
+      const r = await fetch("/api/agent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "extract_url", url: j.url }),
+      });
+      const json = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        setExtractNote(json.message || "Could not fetch URL.");
+      } else if (json.blockedReason) {
+        setExtractNote(json.blockedReason);
+      } else if (json.fields) {
+        set({
+          ...j,
+          ...json.fields,
+          title: json.fields.title || j.title,
+          company: json.fields.company || j.company,
+          location: json.fields.location || j.location,
+          description: json.fields.description || j.description,
+          source: json.fields.source || j.source || sourceFor(j.url),
+          checked: false,
+        });
+        c.report(
+          `Extracted fields (${json.method}). Verify dates, salary, and details before saving.`,
+        );
+      }
+    } catch {
+      setExtractNote("Could not reach URL extractor.");
+    } finally {
+      setExtractBusy(false);
+    }
+  }
   return (
     <form
       className="stack"
@@ -194,6 +232,19 @@ export function JobForm({
         </details>
       )}
       {f("Original link", "url", "url", true, "https://…")}
+      {!c.demo && !c.offline && (
+        <div className="wrap">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={extractBusy || !/^https:\/\//i.test(j.url)}
+            onClick={fetchFromUrl}
+          >
+            {extractBusy ? "Reading public link…" : "Fetch details from URL"}
+          </Button>
+          {extractNote && <small className="notice">{extractNote}</small>}
+        </div>
+      )}
       <div className="pair">
         {f("Job title", "title", "text", true)}
         {f("Company", "company", "text", true)}
@@ -1322,6 +1373,15 @@ export function Connections({ c, reset }: { c: Controls; reset: () => void }) {
         setTgToken("");
         setTgChat("");
         setGeminiKey("");
+        c.applyData({
+          ...d,
+          aiReady:
+            typeof json.aiReady === "boolean" ? json.aiReady : d.aiReady,
+          telegramReady:
+            typeof json.telegramReady === "boolean"
+              ? json.telegramReady
+              : d.telegramReady,
+        });
         c.report(okMsg);
       }
     } catch {
@@ -1493,23 +1553,29 @@ export function Connections({ c, reset }: { c: Controls; reset: () => void }) {
       {!c.demo && (
         <article className="card pad stack">
           <div className="between">
-            <h2>Optional AI API (Gemini Free Tier)</h2>
+            <h2>Google AI Studio (Gemini Free Tier)</h2>
             <span className={"chip " + (d.aiReady ? "mint" : "")}>
-              {d.aiReady ? "Configured" : "Manual Prompts Active"}
+              {d.aiReady ? "Configured" : "Not Configured"}
             </span>
           </div>
           <p className="muted">
-            HerCareer AI works at zero cost using built-in deterministic tailoring
-            and copy-ready prompts for free ChatGPT/Gemini web chat. Optionally,
-            you may store your own Gemini API key (encrypted server-side only,
-            never in browser storage or Sheets).
+            Create a free API key at{" "}
+            <Outside url="https://aistudio.google.com/apikey">
+              Google AI Studio
+            </Outside>{" "}
+            and paste it below (stored encrypted server-side only, never in
+            browser storage or Google Sheets). Enables real-time Gemini job
+            discovery, public URL extraction, and A–H CV/cover letter drafting.
+            Manual prompts always work without a key.
           </p>
           <div className="pair">
             <label>
-              Gemini API Key (optional)
+              Gemini API Key
               <input
                 type="password"
-                placeholder={d.aiReady ? "Stored encrypted (enter to replace)" : "AIza..."}
+                placeholder={
+                  d.aiReady ? "Stored encrypted (enter to replace)" : "AIza..."
+                }
                 value={geminiKey}
                 onChange={(e) => setGeminiKey(e.target.value)}
               />
@@ -1529,6 +1595,35 @@ export function Connections({ c, reset }: { c: Controls; reset: () => void }) {
             >
               Save Gemini Key
             </Button>
+            {d.aiReady && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={auxBusy}
+                onClick={async () => {
+                  setAuxBusy(true);
+                  try {
+                    const r = await fetch("/api/agent", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ action: "test_gemini" }),
+                    });
+                    const json = await r.json().catch(() => ({}));
+                    c.report(
+                      r.ok
+                        ? "Gemini API Studio key verified and working!"
+                        : json.message || "Gemini key test failed.",
+                    );
+                  } catch {
+                    c.report("Could not reach Gemini test endpoint.");
+                  } finally {
+                    setAuxBusy(false);
+                  }
+                }}
+              >
+                Test Gemini Key
+              </Button>
+            )}
           </div>
         </article>
       )}
@@ -1653,5 +1748,213 @@ export function Connections({ c, reset }: { c: Controls; reset: () => void }) {
         </div>
       )}
     </>
+  );
+}
+
+export function AgentPanel({ c }: { c: Controls }) {
+  const [query, setQuery] = useState(
+    "Customer Support Executive, CRM Executive, Operations Assistant Kathmandu",
+  );
+  const [publicUrl, setPublicUrl] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [statusNote, setStatusNote] = useState("");
+  const [sourcesList, setSourcesList] = useState<
+    { title: string; url: string }[]
+  >([]);
+
+  async function runSearch() {
+    if (busy) return;
+    setBusy(true);
+    setStatusNote("");
+    setSourcesList([]);
+    try {
+      const r = await fetch("/api/agent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "search_jobs",
+          query,
+          autoSave: c.data.connections.Sheets,
+        }),
+      });
+      const json = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        setStatusNote(json.message || "Gemini job scan failed.");
+      } else {
+        if (json.data) c.applyData(json.data);
+        if (Array.isArray(json.groundingSources)) {
+          setSourcesList(json.groundingSources);
+        }
+        const msg = c.data.connections.Sheets
+          ? `Added ${json.added || 0} new job leads to your dashboard (${json.skipped || 0} duplicates/invalid skipped). Open each job to verify its original link and deadline before generating CVs.`
+          : `Found ${json.discovered?.length || 0} leads. Connect Google Sheets in Settings to auto-save them.`;
+        setStatusNote(msg);
+        c.report(msg);
+      }
+    } catch {
+      setStatusNote("Could not reach Gemini AI Agent.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function importPublicUrl() {
+    if (busy || !publicUrl.trim()) return;
+    setBusy(true);
+    setStatusNote("");
+    try {
+      const r = await fetch("/api/agent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "extract_url", url: publicUrl.trim() }),
+      });
+      const json = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        setStatusNote(json.message || "Could not extract URL.");
+      } else if (json.blockedReason) {
+        setStatusNote(json.blockedReason);
+      } else if (json.fields?.title && json.fields?.company && json.fields?.description) {
+        const job: Job = {
+          ...newJob(),
+          ...json.fields,
+          url: publicUrl.trim(),
+          checked: false,
+          stage: "New",
+        };
+        if (await c.save({ type: "job", value: job })) {
+          setPublicUrl("");
+          setStatusNote(
+            `Imported "${job.title}" at ${job.company}. Open it to review the original link and dates.`,
+          );
+        }
+      } else {
+        setStatusNote(
+          "Could not extract full title/company/description from that page. Use Add job → Quick paste instead.",
+        );
+      }
+    } catch {
+      setStatusNote("Could not reach URL extractor.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card pad stack">
+      <div className="between">
+        <h2>Gemini AI Discovery Agent</h2>
+        <span className={"chip " + (c.data.aiReady ? "mint" : "sand")}>
+          {c.data.aiReady ? "AI Studio Ready" : "Needs Gemini Key"}
+        </span>
+      </div>
+      <p className="muted">
+        Searches publicly accessible Nepal vacancies with Google Search
+        grounding or extracts fields from a public career URL. Every imported
+        listing starts <strong>Unverified</strong> so you can check the original
+        link and deadline before tailoring a CV.
+      </p>
+
+      {!c.data.aiReady && (
+        <div className="notice">
+          Add your free{" "}
+          <Outside url="https://aistudio.google.com/apikey">
+            Google AI Studio
+          </Outside>{" "}
+          key in{" "}
+          <button onClick={() => c.go("Settings")}>Settings</button> to enable
+          live Gemini job search (public URL JSON-LD extraction works without a
+          key).
+        </div>
+      )}
+
+      <div className="stack inset">
+        <h3>1. Search live Nepal jobs with Gemini</h3>
+        <div className="wrap">
+          {[
+            [
+              "Customer Support & CRM",
+              "Customer Support Executive, Customer Service Representative, CRM Executive Kathmandu Nepal",
+            ],
+            [
+              "Operations & Admin",
+              "Operations Assistant, Administrative Assistant, Back Office Executive Kathmandu Nepal",
+            ],
+            [
+              "Junior IT & App Support",
+              "Junior IT Support, Helpdesk Support, Application Support Associate Kathmandu Nepal",
+            ],
+          ].map(([label, q]) => (
+            <Button
+              key={label}
+              type="button"
+              variant="outline"
+              onClick={() => setQuery(q)}
+            >
+              {label}
+            </Button>
+          ))}
+        </div>
+        <label>
+          Search roles & locations
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </label>
+        <div className="wrap">
+          <Button
+            type="button"
+            disabled={busy || !c.data.aiReady || !query.trim()}
+            onClick={runSearch}
+          >
+            {busy ? "Scanning live listings…" : "Find & Add Jobs with Gemini"}
+          </Button>
+        </div>
+      </div>
+
+      <div className="stack inset">
+        <h3>2. Auto-import from a public job URL</h3>
+        <div className="pair">
+          <label>
+            Public vacancy URL
+            <input
+              type="url"
+              placeholder="https://..."
+              value={publicUrl}
+              onChange={(e) => setPublicUrl(e.target.value)}
+            />
+          </label>
+        </div>
+        <div className="wrap">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy || !/^https:\/\//i.test(publicUrl.trim())}
+            onClick={importPublicUrl}
+          >
+            {busy ? "Reading link…" : "Fetch & Add Job"}
+          </Button>
+        </div>
+      </div>
+
+      {statusNote && (
+        <p className="notice" role="status">
+          {statusNote}
+        </p>
+      )}
+      {sourcesList.length > 0 && (
+        <details>
+          <summary>Search grounding sources ({sourcesList.length})</summary>
+          <div className="wrap">
+            {sourcesList.map((s, idx) => (
+              <Outside key={idx} url={s.url}>
+                {s.title || s.url}
+              </Outside>
+            ))}
+          </div>
+        </details>
+      )}
+    </section>
   );
 }

@@ -276,27 +276,57 @@ export function caution(j: Job) {
   if (!j.closes && (j.posted || j.collected) < day(-30)) return "Recheck date";
   return j.checked ? "Reviewed" : "Unverified";
 }
-export function validProfile(p: Profile) {
-  return (
-    [p.name, p.city, p.education, p.school, p.years, p.skills, p.phone].every(
-      (x) => !!x.trim(),
-    ) &&
-    z.email().safeParse(p.email).success &&
-    p.history.length > 0 &&
-    p.history.every((e) => !!(e.title && e.employer && e.dates && e.facts)) &&
-    !/\b(?:learning|unverified|not yet|beginning to learn)\b/i.test(
-      [p.skills, ...p.history.map((h) => h.facts)].join(" "),
-    ) &&
-    !/(?:bim\s*[\/?]\s*bca|bca\s*[\/?]\s*bim|unconfirmed|verify|\?)/i.test(
+export function profileIssue(p: Profile): string {
+  const missing: string[] = [];
+  if (!p.name.trim()) missing.push("Full name");
+  if (!p.city.trim()) missing.push("City and country");
+  if (!z.email().safeParse(p.email).success) missing.push("valid Email");
+  if (!p.phone.trim()) missing.push("Phone");
+  if (!p.education.trim()) missing.push("Exact degree");
+  if (!p.school.trim()) missing.push("Institution");
+  if (!p.years.trim()) missing.push("Years attended");
+  if (!p.skills.trim()) missing.push("Verified skills");
+  if (missing.length) {
+    return "Missing or invalid: " + missing.join(", ") + ".";
+  }
+  if (
+    /(?:bim\s*[\/?]\s*bca|bca\s*[\/?]\s*bim|unconfirmed|verify|\?)/i.test(
       p.education,
     )
-  );
+  ) {
+    return "Confirm your exact degree name without 'BIM/BCA' or '?'.";
+  }
+  if (!p.history.length) {
+    return "Add at least one Work experience role.";
+  }
+  for (let i = 0; i < p.history.length; i++) {
+    const e = p.history[i];
+    const partsMissing: string[] = [];
+    if (!e.employer.trim()) partsMissing.push("Employer");
+    if (!e.title.trim()) partsMissing.push("Title");
+    if (!e.dates.trim()) partsMissing.push("Dates");
+    if (!e.facts.trim()) partsMissing.push("Responsibilities");
+    if (partsMissing.length) {
+      return `Work experience #${i + 1}${e.employer ? " (" + e.employer + ")" : ""} is missing: ${partsMissing.join(", ")}.`;
+    }
+  }
+  if (
+    /\b(?:learning|unverified|not yet|beginning to learn)\b/i.test(
+      [p.skills, ...p.history.map((h) => h.facts)].join(" "),
+    )
+  ) {
+    return "Move 'learning' or 'unverified' words out of Verified skills/Responsibilities into Skills currently learning.";
+  }
+  return "";
+}
+export function validProfile(p: Profile) {
+  return !profileIssue(p);
 }
 export function validate(a: Action, d: Data) {
-  if (a.type === "profile" && a.value.verified && !validProfile(a.value))
-    throw Error(
-      "Confirm your contact details, exact degree, school, dates, skills and employment first.",
-    );
+  if (a.type === "profile" && a.value.verified) {
+    const issue = profileIssue(a.value);
+    if (issue) throw Error(issue);
+  }
   if (a.type === "job") {
     const j = a.value;
     if (d.jobs.some((x) => duplicate(x, j)))

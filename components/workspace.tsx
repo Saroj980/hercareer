@@ -31,6 +31,7 @@ import {
   Sun,
   RefreshCw,
   BookOpen,
+  Sparkles,
 } from "lucide-react";
 import { Button } from "./ui/button";
 import { assess } from "../lib/match";
@@ -62,6 +63,7 @@ import {
   Learning,
   Track,
   Outside,
+  AgentPanel,
 } from "./panels";
 const pages = [
   "Dashboard",
@@ -96,6 +98,8 @@ export type Controls = {
   save: (a: Action) => Promise<boolean>;
   go: (p: Page, j?: Job) => void;
   report: (s: string) => void;
+  refresh: () => Promise<void>;
+  applyData: (d: Data) => void;
 };
 const localKey = "hercareer-demo-2";
 const upsert = <T extends { id: string }>(items: T[], value: T) =>
@@ -147,6 +151,7 @@ export default function Workspace({
     [search, setSearch] = useState(""),
     [mode, setMode] = useState("All modes"),
     [sourceOpen, sourcesOpen] = useState(false),
+    [agentOpen, setAgentOpen] = useState(false),
     [filter, filterBy] = useState("All"),
     [showPicks, pick] = useState(false);
   async function load() {
@@ -273,11 +278,21 @@ export default function Workspace({
     pick(false);
     setMode("All modes");
     setMobile(false);
+    setAgentOpen(false);
     setDialog("");
     setError("");
     window.scrollTo(0, 0);
   }
-  const c = { data, demo, offline, save, go, report };
+  const c = {
+    data,
+    demo,
+    offline,
+    save,
+    go,
+    report,
+    refresh: load,
+    applyData: setData,
+  };
   const { jobs, profile, tasks } = data;
   const name = profile.name || "Your profile",
     initials = name
@@ -870,6 +885,15 @@ export default function Workspace({
                 page,
                 page === "Discover jobs" && (
                   <div className="wrap">
+                    {!demo && !offline && (
+                      <Button
+                        variant={agentOpen ? "default" : "outline"}
+                        onClick={() => setAgentOpen(!agentOpen)}
+                      >
+                        <Sparkles />
+                        AI Agent Scan
+                      </Button>
+                    )}
                     {!demo && !offline && data.connections.Gmail && (
                       <Button
                         variant="outline"
@@ -889,6 +913,7 @@ export default function Workspace({
                   </div>
                 ),
               )}
+              {page === "Discover jobs" && agentOpen && <AgentPanel c={c} />}
               {page === "Discover jobs" && sourceOpen && (
                 <section className="card pad stack">
                   <h2>Search at the source</h2>

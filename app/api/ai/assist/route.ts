@@ -6,6 +6,7 @@ import {
 } from "../../../../lib/server";
 import { sameOrigin } from "../../../../lib/security";
 import { manual } from "../../../../lib/match";
+import { callGemini } from "../../../../lib/agent";
 
 export const maxDuration = 45;
 
@@ -29,7 +30,7 @@ export async function POST(req: Request) {
       {
         error: true,
         message:
-          "No Gemini API key configured. Use the copy-ready manual prompt for free ChatGPT/Gemini web chat instead.",
+          "No Gemini API key configured. Add your free Google AI Studio key in Settings, or use the copy-ready manual prompt.",
       },
       { status: 503 },
     );
@@ -46,39 +47,7 @@ export async function POST(req: Request) {
     }
 
     const prompt = manual.prepare(job, data.profile);
-    const resp = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
-        apiKey,
-      )}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        cache: "no-store",
-        signal: AbortSignal.timeout(30000),
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.2 },
-        }),
-      },
-    );
-
-    if (!resp.ok) {
-      return Response.json(
-        {
-          error: true,
-          message:
-            "Gemini API request failed or hit free-tier rate limits. You can still use the built-in deterministic generator or copy-ready prompt.",
-        },
-        { status: 502 },
-      );
-    }
-
-    const json = await resp.json();
-    const text =
-      json?.candidates?.[0]?.content?.parts
-        ?.map((p: { text?: string }) => p.text || "")
-        .join("\n")
-        .trim() || "";
+    const { text } = await callGemini(apiKey, prompt, { timeoutMs: 30000 });
 
     if (!text) {
       return Response.json(
@@ -88,10 +57,16 @@ export async function POST(req: Request) {
     }
 
     return Response.json({ ok: true, text });
-  } catch {
+  } catch (e) {
     return Response.json(
-      { error: true, message: "Could not complete AI draft request." },
-      { status: 503 },
+      {
+        error: true,
+        message:
+          e instanceof Error
+            ? e.message
+            : "Could not complete AI draft request.",
+      },
+      { status: 502 },
     );
   }
 }

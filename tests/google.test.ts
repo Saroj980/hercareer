@@ -6,7 +6,15 @@ import {
   sources,
   roleSearches,
   profileSchema,
+  profileIssue,
 } from "../lib/model";
+import {
+  isSafePublicHttpsUrl,
+  extractJsonBlock,
+  extractJobPostingJsonLd,
+  fetchPublicJobPage,
+  searchJobsWithGemini,
+} from "../lib/agent";
 import { assess, generate, manual, trackMeta } from "../lib/match";
 import { account, nonce, seal, unpack } from "../lib/security";
 import { oauthConfigured, sealTokenState } from "../lib/server";
@@ -318,6 +326,118 @@ test("Self-service Google provisioner creates 7 folders, 4 templates, 14-tab she
     );
     assert.equal(afterJob.data.jobs.length, 1);
     assert.equal(afterJob.data.jobs[0].title, d.jobs[0].title);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("Profile issue reports exact missing role field", () => {
+  const d = sample();
+  const bad = {
+    ...d.profile,
+    history: [
+      {
+        employer: "CrestandCore",
+        title: "Counsellor",
+        place: "",
+        dates: "Feb 2026 - May 2026",
+        facts: "",
+      },
+    ],
+  };
+  const msg = profileIssue(bad);
+  assert.ok(msg.includes("CrestandCore"));
+  assert.ok(msg.includes("Responsibilities"));
+});
+
+test("Gemini agent SSRF guard, JSON extraction, JSON-LD and search grounding", async () => {
+  assert.ok(isSafePublicHttpsUrl("https://merojob.com/customer-support/"));
+  assert.ok(!isSafePublicHttpsUrl("http://merojob.com/job"));
+  assert.ok(!isSafePublicHttpsUrl("https://localhost:3000/test"));
+  assert.ok(!isSafePublicHttpsUrl("https://127.0.0.1/secret"));
+  assert.ok(!isSafePublicHttpsUrl("https://192.168.1.1/admin"));
+  assert.ok(!isSafePublicHttpsUrl("https://10.0.0.5/internal"));
+
+  const parsedArr = extractJsonBlock('```json\n[{"title":"CRM"}]\n```') as any[];
+  assert.equal(parsedArr[0].title, "CRM");
+
+  const ldHtml = `<html><head><script type="application/ld+json">${JSON.stringify({
+    "@type": "JobPosting",
+    title: "Customer Support Executive",
+    hiringOrganization: { name: "Vianet" },
+    jobLocation: { address: { addressLocality: "Kathmandu", addressCountry: "NP" } },
+    datePosted: "2026-12-15",
+    validThrough: "2026-12-30",
+    description: "<p>Handle customer inquiries and CRM updates.</p>",
+  })}</script></head><body></body></html>`;
+  const ld = extractJobPostingJsonLd(ldHtml);
+  assert.equal(ld?.title, "Customer Support Executive");
+  assert.equal(ld?.company, "Vianet");
+  assert.equal(ld?.closes, "2026-12-30");
+
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const u = String(input);
+    if (u === "https://example.org/blocked") {
+      return new Response("Forbidden", { status: 403 });
+    }
+    if (u === "https://example.org/public-job") {
+      return new Response(ldHtml, { status: 200 });
+    }
+    if (u.includes("generativelanguage.googleapis.com")) {
+      return Response.json({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify([
+                    {
+                      title: "Customer Service Representative",
+                      company: "Khalti",
+                      location: "Kathmandu",
+                      mode: "On-site",
+                      salary: "NPR 25,000",
+                      url: "https://khalti.com/career/csr-1",
+                      posted: "2026-12-15",
+                      closes: "2026-12-29",
+                      description: "Respond to customer inquiries and update CRM records.",
+                    },
+                    {
+                      title: "Bad HTTP Job",
+                      company: "Test",
+                      url: "http://insecure.example.org/job",
+                      description: "Should be dropped",
+                    },
+                  ]),
+                },
+              ],
+            },
+            groundingMetadata: {
+              groundingChunks: [
+                { web: { uri: "https://khalti.com/career/", title: "Khalti Careers" } },
+              ],
+            },
+          },
+        ],
+      });
+    }
+    throw new Error("Unexpected URL " + u);
+  }) as typeof fetch;
+
+  try {
+    const blocked = await fetchPublicJobPage("https://example.org/blocked");
+    assert.ok(blocked.blockedReason?.includes("403"));
+
+    const extracted = await fetchPublicJobPage("https://example.org/public-job");
+    assert.equal(extracted.method, "jsonld");
+    assert.equal(extracted.fields.company, "Vianet");
+
+    const searched = await searchJobsWithGemini("AIzaMockKey", sample().profile);
+    assert.equal(searched.jobs.length, 1);
+    assert.equal(searched.jobs[0].company, "Khalti");
+    assert.equal(searched.jobs[0].checked, false);
+    assert.equal(searched.groundingSources.length, 1);
   } finally {
     globalThis.fetch = realFetch;
   }
