@@ -15,6 +15,7 @@ import {
   caution,
   canonical,
   norm,
+  validProfile,
   type CVTrack,
 } from "../../../lib/model";
 import { generate, assess, fingerprint } from "../../../lib/match";
@@ -100,15 +101,19 @@ export async function POST(req: Request) {
       ) as CVTrack;
       if (
         !d.connections.Drive ||
+        (a.kind !== "Interview" &&
+          (!d.profile.verified || !validProfile(d.profile))) ||
         (a.kind !== "Master" && !isBaseTrack && !j) ||
         (a.kind === "Master" && a.jobId !== "master") ||
         ((a.kind === "CV" || a.kind === "Letter") &&
           !isBaseTrack &&
-          (!j || caution(j) !== "Reviewed"))
+          (!j || caution(j) !== "Reviewed")) ||
+        (a.customContent && a.kind !== "CV" && a.kind !== "Letter")
       ) {
         return fail(403);
       }
-      const content = generate(a.kind, d.profile, j, inferredTrack);
+      const content =
+        a.customContent || generate(a.kind, d.profile, j, inferredTrack);
       if (!content || fingerprint(content) !== a.fingerprint) return fail(409);
       extra = { content };
     }

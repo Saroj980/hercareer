@@ -50,8 +50,15 @@ import {
   sources,
   modes,
   roleSearches,
+  trendingSearchLinks,
 } from "../lib/model";
-import { backup, restore, starter } from "../lib/local";
+import {
+  backup,
+  restore,
+  starter,
+  decodeClipPayload,
+} from "../lib/local";
+import { CLIP_STORAGE_KEY } from "./clip-stash";
 import { sample } from "../lib/sample";
 import {
   JobForm,
@@ -91,6 +98,12 @@ const icons = [
 ];
 const brandIcons = [Layers, Hexagon, AudioLines, Flower2, Sun, Building2];
 export type Page = (typeof pages)[number];
+export type TailoredDraft = {
+  cv: string;
+  coverLetter: string;
+  factualityNotes: string[];
+  track: string;
+};
 export type Controls = {
   data: Data;
   demo: boolean;
@@ -100,6 +113,8 @@ export type Controls = {
   report: (s: string) => void;
   refresh: () => Promise<void>;
   applyData: (d: Data) => void;
+  tailoredByJob?: Record<string, TailoredDraft>;
+  setTailored?: (jobId: string, entry: TailoredDraft | null) => void;
 };
 const localKey = "hercareer-demo-2";
 const upsert = <T extends { id: string }>(items: T[], value: T) =>
@@ -147,6 +162,12 @@ export default function Workspace({
     [page, setPage] = useState<Page>("Dashboard"),
     [mobile, setMobile] = useState(false),
     [dialog, setDialog] = useState(""),
+    [clipPrefill, setClipPrefill] = useState<Partial<Job> | undefined>(
+      undefined,
+    ),
+    [tailoredByJob, setTailoredByJob] = useState<Record<string, TailoredDraft>>(
+      {},
+    ),
     [selected, select] = useState(""),
     [search, setSearch] = useState(""),
     [mode, setMode] = useState("All modes"),
@@ -193,6 +214,69 @@ export default function Workspace({
             : "Google Drive, Sheets & Docs workspace created and connected.",
         );
         window.history.replaceState({}, "", window.location.pathname);
+      }
+      const rawHash = window.location.hash || "";
+      let stashed = "";
+      try {
+        stashed = sessionStorage.getItem(CLIP_STORAGE_KEY) || "";
+      } catch {
+        stashed = "";
+      }
+      const rawClip = rawHash.startsWith("#clip=")
+        ? rawHash
+        : stashed.startsWith("#clip=")
+          ? stashed
+          : "";
+      if (rawClip) {
+        try {
+          sessionStorage.removeItem(CLIP_STORAGE_KEY);
+        } catch {
+          // ignore storage errors
+        }
+        if (rawHash.startsWith("#clip=")) {
+          window.history.replaceState(
+            {},
+            "",
+            window.location.pathname + window.location.search,
+          );
+        }
+        const clip = decodeClipPayload(rawClip);
+        if (clip) {
+          report("Extracting clipped job post…");
+          void (async () => {
+            let prefill: Partial<Job> = {
+              url: clip.url,
+              description: clip.text,
+              stage: "New",
+            };
+            try {
+              const r = await fetch("/api/agent", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  action: "extract_text",
+                  text: clip.text
+                    ? `${clip.text}\nURL: ${clip.url}`
+                    : clip.url,
+                }),
+              });
+              const json = await r.json().catch(() => ({}));
+              if (r.ok && json.fields) {
+                prefill = {
+                  ...prefill,
+                  ...json.fields,
+                  url: json.fields.url || clip.url,
+                  description: json.fields.description || clip.text,
+                };
+              }
+            } catch {
+              // Fallback to raw clipped URL and text
+            }
+            select("");
+            setClipPrefill(prefill);
+            setDialog("Add job");
+          })();
+        }
       }
     }
   }, []);
@@ -283,7 +367,17 @@ export default function Workspace({
     setError("");
     window.scrollTo(0, 0);
   }
-  const c = {
+  function setTailored(jobId: string, entry: TailoredDraft | null) {
+    setTailoredByJob((prev) => {
+      if (!entry) {
+        const next = { ...prev };
+        delete next[jobId];
+        return next;
+      }
+      return { ...prev, [jobId]: entry };
+    });
+  }
+  const c: Controls = {
     data,
     demo,
     offline,
@@ -292,6 +386,8 @@ export default function Workspace({
     report,
     refresh: load,
     applyData: setData,
+    tailoredByJob,
+    setTailored,
   };
   const { jobs, profile, tasks } = data;
   const name = profile.name || "Your profile",
@@ -967,8 +1063,71 @@ export default function Workspace({
                       </Outside>
                     ))}
                   </div>
+                  <h3>Trending Nepal portals & Facebook Kathmandu hiring</h3>
+                  <div className="wrap">
+                    {trendingSearchLinks().map((item) => (
+                      <Outside key={item.url} url={item.url}>
+                        {item.label}
+                      </Outside>
+                    ))}
+                  </div>
                 </section>
               )}
+              {page === "Discover jobs" &&
+                (() => {
+                  const readyQueue = active
+                    .filter((j) => {
+                      const b = assess(j, profile).band;
+                      return (
+                        (b === "Strong match" || b === "Transferable") &&
+                        !data.files.some(
+                          (f) => f.jobId === j.id && f.kind === "CV",
+                        )
+                      );
+                    })
+                    .slice(0, 5);
+                  return readyQueue.length > 0 ? (
+                    <section className="card pad stack">
+                      <div className="between">
+                        <h2>Ready-to-Tailor Queue ({readyQueue.length})</h2>
+                        <span className="chip mint">No CV drafted yet</span>
+                      </div>
+                      <p className="muted">
+                        Strong match and transferable unapplied roles waiting for
+                        a tailored CV. Review dates on unverified listings
+                        before saving to Drive.
+                      </p>
+                      <div className="stack">
+                        {readyQueue.map((j) => (
+                          <div key={j.id} className="between inset">
+                            <div>
+                              <strong>{j.title}</strong> · {j.company}{" "}
+                              <span className="chip">
+                                {assess(j, profile).band}
+                              </span>{" "}
+                              <span className="chip sand">{caution(j)}</span>
+                            </div>
+                            <div className="wrap">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => open(j)}
+                              >
+                                Review
+                              </Button>
+                              <Button
+                                type="button"
+                                onClick={() => go("CV studio", j)}
+                              >
+                                Tailor CV
+                              </Button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  ) : null;
+                })()}
               <section className="card">
                 <div className="toolbar">
                   <label className="search">
@@ -1097,7 +1256,7 @@ export default function Workspace({
           )}
           {(page === "CV studio" || page === "Cover letters") && (
             <Studio
-              key={page + selected + data.revision}
+              key={page + selected}
               c={c}
               initial={current}
               kind={page === "CV studio" ? "CV" : "Letter"}
@@ -1110,6 +1269,7 @@ export default function Workspace({
         onOpenChange={(v) => {
           if (!v) {
             setDialog("");
+            setClipPrefill(undefined);
             setError("");
           }
         }}
@@ -1184,9 +1344,18 @@ export default function Workspace({
             {dialog === "Reminders" && agenda(true)}
             {(dialog === "Add job" || dialog === "Edit job") && (
               <JobForm
+                key={
+                  dialog === "Edit job"
+                    ? current?.id || "edit"
+                    : clipPrefill?.url || "new"
+                }
                 c={c}
                 initial={dialog === "Edit job" ? current : undefined}
-                done={(j) => open(j)}
+                prefill={dialog === "Add job" ? clipPrefill : undefined}
+                done={(j) => {
+                  setClipPrefill(undefined);
+                  open(j);
+                }}
               />
             )}
             {current && dialog === "Job details" && (

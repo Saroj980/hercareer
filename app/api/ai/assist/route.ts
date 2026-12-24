@@ -5,8 +5,13 @@ import {
   readWorkspaceForUser,
 } from "../../../../lib/server";
 import { sameOrigin } from "../../../../lib/security";
-import { manual } from "../../../../lib/match";
-import { callGemini } from "../../../../lib/agent";
+import { tracks } from "../../../../lib/model";
+import {
+  manual,
+  tailorPrompt,
+  assembleTailoredDocuments,
+} from "../../../../lib/match";
+import { callGemini, extractJsonBlock } from "../../../../lib/agent";
 
 export const maxDuration = 45;
 
@@ -17,7 +22,11 @@ export async function POST(req: Request) {
   }
 
   const parsed = z
-    .object({ jobId: z.string().min(1).max(100) })
+    .object({
+      jobId: z.string().min(1).max(100),
+      mode: z.enum(["brief", "tailor"]).default("brief"),
+      track: z.enum(tracks).default("auto"),
+    })
     .safeParse(await req.json().catch(() => null));
   if (!parsed.success) {
     return Response.json({ error: true }, { status: 400 });
@@ -44,6 +53,32 @@ export async function POST(req: Request) {
         { error: true, message: "Verify your profile and select a job first." },
         { status: 400 },
       );
+    }
+
+    if (parsed.data.mode === "tailor") {
+      const prompt = tailorPrompt(job, data.profile, parsed.data.track);
+      const { text } = await callGemini(apiKey, prompt, {
+        jsonMode: true,
+        timeoutMs: 35000,
+      });
+      const obj = extractJsonBlock(text) as Record<string, unknown> | null;
+      if (!obj) {
+        return Response.json(
+          {
+            error: true,
+            message:
+              "Gemini returned an unstructured response. Retry or use the deterministic tailored draft.",
+          },
+          { status: 502 },
+        );
+      }
+      const tailored = assembleTailoredDocuments(
+        obj,
+        job,
+        data.profile,
+        parsed.data.track,
+      );
+      return Response.json({ ok: true, text: tailored.cv, tailored });
     }
 
     const prompt = manual.prepare(job, data.profile);

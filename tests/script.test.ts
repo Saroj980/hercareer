@@ -90,6 +90,59 @@ test("Forwarded format fails closed and deduplicates", () => {
   assert.ok(!parse("unknown layout"));
   assert.ok(!parse(text.replace("https:", "http:")));
 });
+test("Apps Script parses multi-job HTML portal digests and filters unsubscribe/tracking links", () => {
+  const { ctx } = script();
+  const html = `
+    <a href="https://merojob.com/crm-executive-11/?utm_source=digest">CRM Executive - Merojob</a>
+    <a href="https://www.kumarijob.com/co/222-admin-assistant?ref=mail">Admin Assistant</a>
+    <a href="https://merojob.com/login">Sign in</a>
+  `;
+  const entries = ctx.parseAlertEntries(
+    "jobs@kumarijob.com",
+    "Daily Job Alert",
+    "",
+    html,
+    "gmsg1",
+    "owner@example.org",
+  );
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].value.id, "mail-gmsg1-0");
+  assert.equal(entries[0].urlKey, "merojob.com/crm-executive-11");
+  assert.equal(entries[1].urlKey, "kumarijob.com/co/222-admin-assistant");
+
+  const filterHtml = `
+    <a href="https://merojob.com/privacy-policy">Privacy Policy</a>
+    <a href="https://merojob.com/action?type=unsubscribe">Unsubscribe</a>
+    <a href="https://blog.merojob.com/tips">Blog</a>
+    <a href="https://user:pass@merojob.com/secret-1">Creds</a>
+    <a href="https://merojob.com/long-1?x=${"a".repeat(1650)}">Too Long</a>
+    <a href="https://merojob.com/customer-support-101">Apply Now</a>
+    <a href="https://merojob.com/admin-assistant-202">Apply Now</a>
+    <a href="https://www.jobsnepal.com/lead-303">Support &#39;Lead&#39; &ndash; Orbit</a>
+  `;
+  const filtered = ctx.parseAlertEntries(
+    "alerts@merojob.com",
+    "Daily Alert",
+    "",
+    filterHtml,
+    "gmsg2",
+    "owner@example.org",
+  );
+  assert.equal(filtered.length, 3);
+  assert.notEqual(filtered[0].pairKey, filtered[1].pairKey);
+  assert.equal(filtered[0].value.source, "Merojob");
+  assert.ok(filtered[2].value.title.includes("'Lead'"));
+
+  const plainEntries = ctx.parseAlertEntries(
+    "alerts@merojob.com",
+    "CRM Opening",
+    "Check https://merojob.com/crm-role-99?utm_source=mail",
+    "",
+    "gmsg3",
+    "owner@example.org",
+  );
+  assert.equal(plainEntries.length, 1);
+});
 test("Spreadsheet formula guard and private connections", () => {
   const { ctx } = script();
   assert.equal(ctx.tables.length, 14);

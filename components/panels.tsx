@@ -1,5 +1,9 @@
-import { useState, type ReactNode } from "react";
-import { prepareDraft } from "../lib/local";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  prepareDraft,
+  buildBookmarkletHref,
+  attachBookmarkletHref,
+} from "../lib/local";
 import { Button } from "./ui/button";
 import {
   day,
@@ -19,6 +23,7 @@ import {
   parseQuickJobImport,
   freeLearningResources,
   prioritySkillsGuide,
+  trendingSearchLinks,
 } from "../lib/model";
 import {
   assess,
@@ -28,6 +33,8 @@ import {
   fingerprint,
   trackMeta,
   factualityChecklist,
+  atsKeywordsSummary,
+  prepareDocumentExport,
 } from "../lib/match";
 import type { Controls } from "./workspace";
 import {
@@ -135,13 +142,27 @@ function pickJob(c: Controls, id: string, set: (s: string) => void) {
 export function JobForm({
   c,
   initial,
+  prefill,
   done,
 }: {
   c: Controls;
   initial?: Job;
+  prefill?: Partial<Job>;
   done: (j: Job) => void;
 }) {
-  const [j, set] = useState<Job>(initial || newJob);
+  const [j, set] = useState<Job>(() => {
+    if (initial) return initial;
+    if (prefill) {
+      const base = newJob();
+      return {
+        ...base,
+        ...prefill,
+        source: prefill.source || (prefill.url ? sourceFor(prefill.url) : base.source),
+        checked: false,
+      };
+    }
+    return newJob();
+  });
   const [pasteText, setPasteText] = useState("");
   const [extractBusy, setExtractBusy] = useState(false);
   const [extractNote, setExtractNote] = useState("");
@@ -217,17 +238,70 @@ export function JobForm({
               value={pasteText}
               onChange={(e) => setPasteText(e.target.value)}
             />
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                const parsed = parseQuickJobImport(pasteText);
-                set({ ...j, ...parsed, checked: false });
-                c.report("Fields pre-filled. Review link, dates, and description.");
-              }}
-            >
-              Fill fields from text
-            </Button>
+            <div className="wrap">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  const parsed = parseQuickJobImport(pasteText);
+                  set({ ...j, ...parsed, checked: false });
+                  c.report(
+                    "Fields pre-filled. Review link, dates, and description.",
+                  );
+                }}
+              >
+                Fill fields from text
+              </Button>
+              {!c.demo && !c.offline && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={extractBusy || pasteText.trim().length < 10}
+                  onClick={async () => {
+                    setExtractBusy(true);
+                    setExtractNote("");
+                    try {
+                      const r = await fetch("/api/agent", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          action: "extract_text",
+                          text: pasteText.trim(),
+                        }),
+                      });
+                      const json = await r.json().catch(() => ({}));
+                      if (!r.ok || !json.fields) {
+                        setExtractNote(
+                          json.message || "Could not extract from text.",
+                        );
+                      } else {
+                        set({
+                          ...j,
+                          ...json.fields,
+                          title: json.fields.title || j.title,
+                          company: json.fields.company || j.company,
+                          location: json.fields.location || j.location,
+                          url: json.fields.url || j.url,
+                          description: json.fields.description || j.description,
+                          checked: false,
+                        });
+                        c.report(
+                          `Extracted fields (${json.method}). Verify link, dates, and description before saving.`,
+                        );
+                      }
+                    } catch {
+                      setExtractNote("Could not reach AI text extractor.");
+                    } finally {
+                      setExtractBusy(false);
+                    }
+                  }}
+                >
+                  {extractBusy
+                    ? "Extracting…"
+                    : "Fill with AI (Facebook / Portal post)"}
+                </Button>
+              )}
+            </div>
           </div>
         </details>
       )}
@@ -279,6 +353,7 @@ export function Details({
   track: () => void;
 }) {
   const a = assess(j, c.data.profile),
+    kw = atsKeywordsSummary(j, c.data.profile),
     flag = caution(j);
   return (
     <div className="stack">
@@ -326,6 +401,22 @@ export function Details({
         transferable, learnable, or missing essential). Check every requirement
         against the original.
       </small>
+      <div className="inset stack">
+        <small>
+          <strong>ATS keyword coverage:</strong> {kw.coverageNote}
+        </small>
+        {kw.matched.length > 0 && (
+          <small>
+            <strong>Matched keywords:</strong> {kw.matched.join(", ")}
+          </small>
+        )}
+        {kw.missing.length > 0 && (
+          <small>
+            <strong>Missing keywords (keep off CV unless genuine):</strong>{" "}
+            {kw.missing.join(", ")}
+          </small>
+        )}
+      </div>
       {!a.items.length && (
         <p>No recognized criteria. Review the full description manually.</p>
       )}
@@ -793,19 +884,104 @@ export function Studio({
   const [show, toggle] = useState(false);
   const [aiDraft, setAiDraft] = useState("");
   const [aiBusy, setAiBusy] = useState(false);
+  const [localTailored, setLocalTailored] = useState<
+    Record<
+      string,
+      {
+        cv: string;
+        coverLetter: string;
+        factualityNotes: string[];
+        track: string;
+      }
+    >
+  >({});
+  const [tailorBusy, setTailorBusy] = useState(false);
 
   const isBase = kind === "CV" && mode === "base";
   const j = isBase ? undefined : c.data.jobs.find((x) => x.id === id);
   const p = c.data.profile;
-  const activeTrack: CVTrack = isBase ? baseTrack : track;
+  const entry =
+    j && !isBase ? (c.tailoredByJob?.[j.id] ?? localTailored[j.id]) : undefined;
+  const activeTrack: CVTrack = isBase
+    ? baseTrack
+    : kind === "Letter" && entry?.track && tracks.includes(entry.track as CVTrack)
+      ? (entry.track as CVTrack)
+      : track;
   const docJobId = isBase ? "base-" + baseTrack : id;
-  const text = generate(kind, p, j, activeTrack);
+  const baseText = generate(kind, p, j, activeTrack);
+  const tailoredCv = entry?.cv || "";
+  const tailoredLetter = entry?.coverLetter || "";
+  const tailorNotes = entry?.factualityNotes || [];
+  const aiCustom = kind === "CV" ? tailoredCv : tailoredLetter;
+  const isCustom = !isBase && aiCustom.trim().length > 0;
+  const text = prepareDocumentExport(isCustom ? aiCustom : baseText, isCustom);
   const ok =
     checks.every(Boolean) &&
     !!text &&
     (isBase || (!!j && caution(j) === "Reviewed"));
   const brief = j ? assess(j, p) : null;
+  const kw = j ? atsKeywordsSummary(j, p) : null;
   const factChecks = factualityChecklist(p, j);
+
+  function updateTailored(
+    next: {
+      cv: string;
+      coverLetter: string;
+      factualityNotes: string[];
+      track: string;
+    } | null,
+  ) {
+    if (!j) return;
+    if (c.setTailored) {
+      c.setTailored(j.id, next);
+    } else {
+      setLocalTailored((prev) => {
+        if (!next) {
+          const copyMap = { ...prev };
+          delete copyMap[j.id];
+          return copyMap;
+        }
+        return { ...prev, [j.id]: next };
+      });
+    }
+  }
+
+  async function tailorWithGemini() {
+    if (!j || tailorBusy) return;
+    setTailorBusy(true);
+    try {
+      const r = await fetch("/api/ai/assist", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jobId: j.id,
+          mode: "tailor",
+          track: activeTrack,
+        }),
+      });
+      const json = await r.json();
+      if (!r.ok || !json.tailored) {
+        c.report(json.message || "Could not tailor CV with Gemini.");
+      } else {
+        updateTailored({
+          cv: json.tailored.cv || "",
+          coverLetter: json.tailored.coverLetter || "",
+          factualityNotes: Array.isArray(json.tailored.factualityNotes)
+            ? json.tailored.factualityNotes
+            : [],
+          track: activeTrack,
+        });
+        mark([false, false, false]);
+        c.report(
+          "Tailored CV & cover letter ready. Review edits and checkboxes before saving to Drive.",
+        );
+      }
+    } catch {
+      c.report("Could not reach AI tailoring endpoint.");
+    } finally {
+      setTailorBusy(false);
+    }
+  }
 
   async function draftWithGemini() {
     if (!j || aiBusy) return;
@@ -892,8 +1068,12 @@ export function Studio({
                 <select
                   value={track}
                   onChange={(e) => {
-                    setTrack(e.target.value as CVTrack);
+                    const nextTrack = e.target.value as CVTrack;
+                    setTrack(nextTrack);
                     mark([false, false, false]);
+                    if (entry && entry.track !== nextTrack) {
+                      updateTailored(null);
+                    }
                   }}
                 >
                   {tracks.map((t) => (
@@ -926,9 +1106,67 @@ export function Studio({
                     : "Cover letter"}
               </h2>
               <span className="chip">
-                {c.demo ? "Sample draft" : ok ? "Reviewed" : "Draft"}
+                {c.demo
+                  ? "Sample draft"
+                  : ok
+                    ? "Reviewed"
+                    : isCustom
+                      ? "AI tailored"
+                      : "Draft"}
               </span>
             </div>
+            {j && !isBase && c.data.aiReady && !c.demo && !c.offline && (
+              <div className="wrap">
+                <Button
+                  type="button"
+                  disabled={tailorBusy}
+                  onClick={tailorWithGemini}
+                >
+                  {tailorBusy
+                    ? "Tailoring CV & Cover Letter…"
+                    : "Tailor CV & Cover Letter with Gemini (Maximize Requirements)"}
+                </Button>
+                {isCustom && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      updateTailored(null);
+                      mark([false, false, false]);
+                    }}
+                  >
+                    Reset to deterministic template
+                  </Button>
+                )}
+              </div>
+            )}
+            {j && kw && (
+              <div className="inset stack">
+                <small>
+                  <strong>ATS keyword coverage:</strong> {kw.coverageNote}
+                </small>
+                {kw.matched.length > 0 && (
+                  <small>
+                    <strong>Matched keywords:</strong> {kw.matched.join(", ")}
+                  </small>
+                )}
+                {kw.missing.length > 0 && (
+                  <small>
+                    <strong>Missing keywords:</strong> {kw.missing.join(", ")}
+                  </small>
+                )}
+              </div>
+            )}
+            {tailorNotes.length > 0 && isCustom && (
+              <div className="notice stack">
+                <strong>Factuality & gap notes from Gemini</strong>
+                <ul>
+                  {tailorNotes.map((n, idx) => (
+                    <li key={idx}>{n}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {j && brief && (
               <details>
                 <summary>
@@ -962,6 +1200,33 @@ export function Studio({
                 </div>
               </details>
             )}
+            {isCustom && (
+              <details open className="inset">
+                <summary>
+                  Edit tailored {kind === "CV" ? "CV" : "cover letter"} (verified
+                  Master Profile facts only)
+                </summary>
+                <div className="stack">
+                  <textarea
+                    aria-label={`Edit tailored ${kind === "CV" ? "CV" : "cover letter"}`}
+                    rows={14}
+                    value={aiCustom}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (entry) {
+                        updateTailored({
+                          ...entry,
+                          ...(kind === "CV"
+                            ? { cv: val }
+                            : { coverLetter: val }),
+                        });
+                      }
+                      mark([false, false, false]);
+                    }}
+                  />
+                </div>
+              </details>
+            )}
             <div className={ok ? "paper approved" : "paper"}>
               {c.demo && (
                 <div>
@@ -985,10 +1250,24 @@ export function Studio({
               ),
             )}
             {j && caution(j) !== "Reviewed" && (
-              <p className="notice">
-                Recheck this listing and its dates in Discover jobs before
-                export.
-              </p>
+              <div className="notice stack">
+                <p>
+                  Recheck this listing and its dates against the{" "}
+                  <Outside url={j.url}>original vacancy</Outside> before
+                  export.
+                </p>
+                <div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() =>
+                      c.save({ type: "job", value: { ...j, checked: true } })
+                    }
+                  >
+                    Mark original link & dates reviewed
+                  </Button>
+                </div>
+              </div>
             )}
             <div className="wrap">
               <Button disabled={!ok} onClick={() => window.print()}>
@@ -1006,6 +1285,7 @@ export function Studio({
                       track: activeTrack,
                       approved: true,
                       fingerprint: fingerprint(text),
+                      customContent: isCustom ? text : undefined,
                     })
                   }
                 >
@@ -1752,6 +2032,12 @@ export function Connections({ c, reset }: { c: Controls; reset: () => void }) {
 }
 
 export function AgentPanel({ c }: { c: Controls }) {
+  const bookmarkletRef = useRef<HTMLAnchorElement | null>(null);
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      attachBookmarkletHref(bookmarkletRef.current, window.location.origin);
+    }
+  }, []);
   const [query, setQuery] = useState(
     "Customer Support Executive, CRM Executive, Operations Assistant Kathmandu",
   );
@@ -1799,6 +2085,88 @@ export function AgentPanel({ c }: { c: Controls }) {
   }
 
   const [feedUrl, setFeedUrl] = useState("https://www.lftechnology.com/careers");
+  const [postText, setPostText] = useState("");
+  const [postUrl, setPostUrl] = useState("");
+  const [sourceReport, setSourceReport] = useState<
+    { name: string; count: number; note?: string }[]
+  >([]);
+
+  async function scanAllSources() {
+    if (busy) return;
+    setBusy(true);
+    setStatusNote("");
+    setSourceReport([]);
+    try {
+      const r = await fetch("/api/agent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "scan_all",
+          autoSave: c.data.connections.Sheets,
+        }),
+      });
+      const json = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        setStatusNote(json.message || "Batch scan failed.");
+      } else {
+        if (json.data) c.applyData(json.data);
+        if (Array.isArray(json.sourceReport)) setSourceReport(json.sourceReport);
+        const msg = c.data.connections.Sheets
+          ? `Batch scan added ${json.added || 0} new top-ranked jobs (${json.skipped || 0} duplicates skipped). Review before exporting CVs.`
+          : `Found ${json.discovered?.length || 0} matching jobs. Connect Sheets in Settings to save them.`;
+        setStatusNote(msg);
+        c.report(msg);
+      }
+    } catch {
+      setStatusNote("Could not reach batch scanner.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function extractAndAddPost() {
+    if (busy || postText.trim().length < 10) return;
+    setBusy(true);
+    setStatusNote("");
+    try {
+      const combined = postUrl.trim()
+        ? `${postText.trim()}\nURL: ${postUrl.trim()}`
+        : postText.trim();
+      const r = await fetch("/api/agent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "extract_text", text: combined }),
+      });
+      const json = await r.json().catch(() => ({}));
+      const f = json.fields;
+      if (!r.ok || !f) {
+        setStatusNote(json.message || "Could not extract from pasted text.");
+      } else if (f.title && f.company && f.description && (f.url || postUrl.trim())) {
+        const job: Job = {
+          ...newJob(),
+          ...f,
+          url: f.url || postUrl.trim(),
+          checked: false,
+          stage: "New",
+        };
+        if (await c.save({ type: "job", value: job })) {
+          setPostText("");
+          setPostUrl("");
+          setStatusNote(
+            `Added "${job.title}" at ${job.company}. Open it to review details and tailor your CV.`,
+          );
+        }
+      } else {
+        setStatusNote(
+          "Extracted text, but a valid https:// post/job URL, title, and company are required. Add the post link or use Add job.",
+        );
+      }
+    } catch {
+      setStatusNote("Could not reach AI text extractor.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function scanCareerFeed() {
     if (busy || !feedUrl.trim()) return;
@@ -1903,7 +2271,105 @@ export function AgentPanel({ c }: { c: Controls }) {
       )}
 
       <div className="stack inset">
-        <h3>1. Scan a public career page or RSS feed (Free Tier)</h3>
+        <h3>1-Click Facebook & Portal Clipper (Bookmarklet)</h3>
+        <p className="muted">
+          Drag this button to your browser bookmarks bar. When viewing any
+          Facebook group/company post, Merojob, or LinkedIn vacancy, click it to
+          extract and pre-fill the job here (survives Google sign-in if your
+          session expired).
+        </p>
+        <div className="wrap">
+          <Button asChild>
+            <a
+              ref={bookmarkletRef}
+              href="#clip-bookmarklet"
+              onClick={(e) => {
+                e.preventDefault();
+                c.report(
+                  "Drag this link to your bookmarks bar, or use Copy Bookmarklet Code.",
+                );
+              }}
+            >
+              Clip to HerCareer
+            </a>
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              if (typeof window !== "undefined") {
+                void copy(buildBookmarkletHref(window.location.origin), c);
+              }
+            }}
+          >
+            Copy Bookmarklet Code
+          </Button>
+        </div>
+      </div>
+
+      <div className="stack inset">
+        <h3>1. Scan All Public Sources at Once (Free Tier)</h3>
+        <p className="muted">
+          Scans Nepal-eligible remote boards (Remotive, Himalayas) plus public
+          Kathmandu career pages (Leapfrog, F1Soft, WorldLink, Vianet,
+          Deerwalk) in one click.
+        </p>
+        <div className="wrap">
+          <Button type="button" disabled={busy} onClick={scanAllSources}>
+            {busy
+              ? "Scanning all public sources…"
+              : "Scan All Public Sources"}
+          </Button>
+        </div>
+        {sourceReport.length > 0 && (
+          <div className="wrap">
+            {sourceReport.map((s) => (
+              <span
+                key={s.name}
+                className={"chip " + (s.count > 0 ? "mint" : "")}
+                title={s.note || ""}
+              >
+                {s.name}: {s.count}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="stack inset">
+        <h3>2. Paste Facebook Hiring Post or Portal Text (Free Tier AI)</h3>
+        <label>
+          Post or job URL (https://...)
+          <input
+            type="url"
+            placeholder="https://www.facebook.com/... or https://merojob.com/..."
+            value={postUrl}
+            onChange={(e) => setPostUrl(e.target.value)}
+          />
+        </label>
+        <label>
+          Paste messy Facebook post or portal text
+          <textarea
+            rows={4}
+            placeholder="Paste the hiring post text here..."
+            value={postText}
+            onChange={(e) => setPostText(e.target.value)}
+          />
+        </label>
+        <div className="wrap">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy || postText.trim().length < 10}
+            onClick={extractAndAddPost}
+          >
+            {busy ? "Extracting…" : "Extract & Add Job"}
+          </Button>
+        </div>
+      </div>
+
+      <div className="stack inset">
+        <h3>3. Scan a single public career page or RSS feed</h3>
         <div className="wrap">
           {[
             ["Leapfrog", "https://www.lftechnology.com/careers"],
@@ -1943,7 +2409,7 @@ export function AgentPanel({ c }: { c: Controls }) {
       </div>
 
       <div className="stack inset">
-        <h3>2. Auto-import a single public job URL (Free Tier)</h3>
+        <h3>4. Auto-import a single public job URL (Free Tier)</h3>
         <div className="pair">
           <label>
             Public vacancy URL
@@ -1968,10 +2434,10 @@ export function AgentPanel({ c }: { c: Controls }) {
       </div>
 
       <div className="stack inset">
-        <h3>3. Google Search Grounding (Requires Billing-Enabled AI Studio Key)</h3>
+        <h3>5. Google Search Grounding (Requires Billing-Enabled AI Studio Key)</h3>
         <small className="muted">
           Google often restricts programmatic Google Search grounding on $0 free
-          API keys (HTTP 429). Use options 1 & 2 above for $0 free-tier scanning.
+          API keys (HTTP 429). Use options 1–4 above for $0 free-tier scanning.
         </small>
         <div className="wrap">
           {[
@@ -2015,6 +2481,22 @@ export function AgentPanel({ c }: { c: Controls }) {
           >
             {busy ? "Scanning live listings…" : "Search Web with Gemini"}
           </Button>
+        </div>
+      </div>
+
+      <div className="stack inset">
+        <h3>6. Quick Search Launchers (Nepal Portals & Facebook Hiring)</h3>
+        <p className="muted">
+          Open targeted Nepal job boards or public Facebook hiring searches in
+          Kathmandu, then click your <strong>Clip to HerCareer</strong>{" "}
+          bookmarklet or paste any post into option 2 above.
+        </p>
+        <div className="wrap">
+          {trendingSearchLinks().map((item) => (
+            <Outside key={item.url} url={item.url}>
+              {item.label}
+            </Outside>
+          ))}
         </div>
       </div>
 
