@@ -5,6 +5,7 @@ import {
   canonical,
   norm,
   day,
+  sourceFor,
   type Data,
   type Job,
   type Profile,
@@ -943,16 +944,142 @@ function parseAlert(
   };
 }
 
-function extractPlainText(part: any): string {
-  if (!part) return "";
+const PORTAL_SKIP_PATH_RE =
+  /\/(?:unsubscribe|optout|preferences|settings|login|signin|register|signup|privacy|terms|contact|faq|frequently-asked|blog|about|help)(?:\/|$|\?)/i;
+
+function isSupportedPortalListingUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== "https:") return false;
+    const host = u.hostname.toLowerCase().replace(/^www\./, "");
+    const path = u.pathname.replace(/\/+$/, "");
+    if (!path || PORTAL_SKIP_PATH_RE.test(path)) return false;
+    if (host === "linkedin.com" || host.endsWith(".linkedin.com")) {
+      return /^\/jobs\/view\/\d+/i.test(path);
+    }
+    return [
+      "merojob.com",
+      "kumarijob.com",
+      "jobsnepal.com",
+      "jobaxle.com",
+      "rollingnexus.com",
+    ].some((d) => host === d || host.endsWith("." + d));
+  } catch {
+    return false;
+  }
+}
+
+function stripEmailHtml(html: string): string {
+  return html
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function parseGmailAlertMessage(
+  from: string,
+  subject: string,
+  plainText: string,
+  htmlText: string,
+  messageId: string,
+  accountEmail: string,
+) {
+  const strict = parseAlert(from, subject, plainText, messageId, accountEmail);
+  if (strict) return [strict];
+
+  const results: NonNullable<ReturnType<typeof parseAlert>>[] = [];
+  const seenUrls = new Set<string>();
+  const combinedSource = htmlText || plainText;
+  if (!combinedSource) return results;
+
+  const candidates: { url: string; label: string }[] = [];
+  const anchorRe = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  for (const m of htmlText.matchAll(anchorRe)) {
+    const url = m[1].replace(/&amp;/g, "&").trim();
+    const label = stripEmailHtml(m[2]).slice(0, 160);
+    candidates.push({ url, label });
+  }
+  if (!candidates.length && plainText) {
+    for (const m of plainText.matchAll(/https:\/\/[^\s<>")]+/gi)) {
+      candidates.push({ url: m[0].trim(), label: subject.slice(0, 120) });
+    }
+  }
+
+  const plainSummary = stripEmailHtml(htmlText || plainText).slice(0, 1200);
+  let idx = 0;
+  for (const c of candidates) {
+    if (!isSupportedPortalListingUrl(c.url)) continue;
+    const urlKey = canonical(c.url);
+    if (!urlKey || seenUrls.has(urlKey)) continue;
+    seenUrls.add(urlKey);
+
+    const src = sourceFor(c.url) || "Gmail";
+    let title = c.label;
+    let company = src;
+    const dashParts = c.label.split(/\s+[-–|]\s+/);
+    if (dashParts.length >= 2 && dashParts[0].trim().length >= 3) {
+      title = dashParts[0].trim().slice(0, 160);
+      company = dashParts[1].trim().slice(0, 120);
+    }
+    if (!title || /^(apply|view|click|here|job|details)$/i.test(title)) {
+      title = subject.replace(/^fwd:\s*/i, "").trim().slice(0, 160) || `${src} vacancy`;
+    }
+
+    results.push({
+      value: {
+        id: `mail-${messageId}-${idx++}`,
+        source: src,
+        url: c.url,
+        company,
+        title,
+        location: "Kathmandu, Nepal",
+        mode: "Unspecified" as const,
+        salary: "",
+        description: `${title} (${src})\n\n${plainSummary}`.slice(0, 9900),
+        posted: "",
+        closes: "",
+        collected: day(),
+        stage: "New" as const,
+        checked: false,
+        applied: "",
+        follow: "",
+        channel: "",
+        contact: "",
+        notes: "",
+        interview: "",
+        time: "",
+        format: "Video",
+        practice: "",
+        outcome: "",
+        emailId: messageId,
+      },
+      urlKey,
+      pairKey: norm(company) + "|" + norm(title),
+    });
+    if (results.length >= 10) break;
+  }
+  return results;
+}
+
+function extractMimeBodies(part: any): { plain: string; html: string } {
+  if (!part) return { plain: "", html: "" };
+  let plain = "";
+  let html = "";
   if (part.mimeType === "text/plain" && part.body?.data) {
-    return Buffer.from(part.body.data, "base64url").toString("utf8");
+    plain = Buffer.from(part.body.data, "base64url").toString("utf8");
+  } else if (part.mimeType === "text/html" && part.body?.data) {
+    html = Buffer.from(part.body.data, "base64url").toString("utf8");
   }
   for (const child of part.parts || []) {
-    const v = extractPlainText(child);
-    if (v) return v;
+    const sub = extractMimeBodies(child);
+    if (!plain && sub.plain) plain = sub.plain;
+    if (!html && sub.html) html = sub.html;
   }
-  return "";
+  return { plain, html };
 }
 
 async function uploadMultipart(
@@ -1447,7 +1574,7 @@ export async function executeGoogleCommand(
         const start = now();
         const labelId = await ensureGmailLabel(token, state.labelId);
         state = { ...state, labelId };
-        const q = encodeURIComponent('newer_than:14d from:me subject:"[HerCareer] Job"');
+        const q = encodeURIComponent("newer_than:14d");
         const list = await gJson<{ messages?: { id: string }[] }>(
           `https://gmail.googleapis.com/gmail/v1/users/me/messages?labelIds=${encodeURIComponent(
             labelId,
@@ -1471,40 +1598,45 @@ export async function executeGoogleCommand(
             (m.payload?.headers || []).find(
               (h: any) => String(h.name).toLowerCase() === k,
             )?.value || "";
-          const parsed = parseAlert(
+          const bodies = extractMimeBodies(m.payload);
+          const entries = parseGmailAlertMessage(
             hdr("from"),
             hdr("subject"),
-            extractPlainText(m.payload),
+            bodies.plain,
+            bodies.html,
             msg.id,
             state.email,
           );
-          if (!parsed) {
+          if (!entries.length) {
             skipped++;
             continue;
           }
-          if (urls.has(parsed.urlKey) || pairs.has(parsed.pairKey)) continue;
-          await upsertRow(token, sheetId, "Job_Listings", tabs.Job_Listings, [
-            parsed.value.id,
-            parsed.value.source,
-            parsed.value.url,
-            parsed.value.company,
-            parsed.value.title,
-            parsed.value.location,
-            parsed.value.mode,
-            parsed.value.salary,
-            parsed.value.description,
-            parsed.value.posted,
-            parsed.value.closes,
-            day(),
-            parsed.value.stage,
-            parsed.pairKey,
-            parsed.urlKey,
-            "unverified",
-            msg.id,
-          ]);
-          urls.add(parsed.urlKey);
-          pairs.add(parsed.pairKey);
-          added++;
+          for (const parsed of entries) {
+            if (urls.has(parsed.urlKey) || pairs.has(parsed.pairKey)) continue;
+            await upsertRow(token, sheetId, "Job_Listings", tabs.Job_Listings, [
+              parsed.value.id,
+              parsed.value.source,
+              parsed.value.url,
+              parsed.value.company,
+              parsed.value.title,
+              parsed.value.location,
+              parsed.value.mode,
+              parsed.value.salary,
+              parsed.value.description,
+              parsed.value.posted,
+              parsed.value.closes,
+              day(),
+              parsed.value.stage,
+              parsed.pairKey,
+              parsed.urlKey,
+              "unverified",
+              msg.id,
+            ]);
+            urls.add(parsed.urlKey);
+            pairs.add(parsed.pairKey);
+            added++;
+            if (added >= 10) break;
+          }
           if (added >= 10) break;
         }
         await appendLog(

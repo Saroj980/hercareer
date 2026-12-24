@@ -34,6 +34,7 @@ import {
   provisionWorkspace,
   readGoogleWorkspace,
   executeGoogleCommand,
+  parseGmailAlertMessage,
   type GoogleTokenState,
 } from "../lib/google";
 import schema from "../google/schema.json";
@@ -657,4 +658,47 @@ test("Multi-source batch scanner aggregates remote APIs & career pages and handl
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test("Gmail portal HTML digest parser extracts multiple portal jobs, strips tracking, and skips unsubscribe links", () => {
+  const html = `
+    <html><body>
+      <table>
+        <tr><td><a href="https://merojob.com/customer-support-officer-123/?utm_source=email">Customer Support Officer - WorldLink</a></td></tr>
+        <tr><td><a href="https://www.kumarijob.com/orbit-nepal/99102-crm-executive?fbclid=abc">CRM Executive</a> at Orbit Nepal</td></tr>
+        <tr><td><a href="https://www.jobsnepal.com/admin-assistant-555">Admin Assistant - CloudTech</a></td></tr>
+        <tr><td><a href="https://www.linkedin.com/jobs/view/4123456789/?trk=email_job">Service Desk Associate</a></td></tr>
+        <tr><td><a href="https://merojob.com/unsubscribe?token=xyz">Unsubscribe</a></td></tr>
+        <tr><td><a href="http://merojob.com/insecure-job">Insecure Link</a></td></tr>
+      </table>
+    </body></html>
+  `;
+  const parsed = parseGmailAlertMessage(
+    "alerts@merojob.com",
+    "New Jobs Matching Your Profile",
+    "",
+    html,
+    "msg-99",
+    "anisha@example.org",
+  );
+  assert.equal(parsed.length, 4);
+  assert.equal(parsed[0].value.id, "mail-msg-99-0");
+  assert.equal(parsed[0].urlKey, "merojob.com/customer-support-officer-123");
+  assert.equal(parsed[1].urlKey, "kumarijob.com/orbit-nepal/99102-crm-executive");
+  assert.equal(parsed[2].urlKey, "jobsnepal.com/admin-assistant-555");
+  assert.equal(parsed[3].urlKey, "linkedin.com/jobs/view/4123456789");
+  assert.ok(!parsed.some((p) => p.value.url.includes("unsubscribe")));
+  assert.ok(!parsed.some((p) => p.value.url.startsWith("http:")));
+
+  // Strict [HerCareer] Job still works identically
+  const strict = parseGmailAlertMessage(
+    "anisha@example.org",
+    "[HerCareer] Job",
+    "Title: Support Lead\nCompany: Acme\nLocation: Kathmandu\nURL: https://example.org/j1?utm_medium=mail\nHandle inquiries.",
+    "",
+    "msg-100",
+    "anisha@example.org",
+  );
+  assert.equal(strict.length, 1);
+  assert.equal(strict[0].value.id, "mail-msg-100");
 });

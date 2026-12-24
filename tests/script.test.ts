@@ -90,6 +90,26 @@ test("Forwarded format fails closed and deduplicates", () => {
   assert.ok(!parse("unknown layout"));
   assert.ok(!parse(text.replace("https:", "http:")));
 });
+test("Apps Script parses multi-job HTML portal digests and filters unsubscribe/tracking links", () => {
+  const { ctx } = script();
+  const html = `
+    <a href="https://merojob.com/crm-executive-11/?utm_source=digest">CRM Executive - Merojob</a>
+    <a href="https://www.kumarijob.com/co/222-admin-assistant?ref=mail">Admin Assistant</a>
+    <a href="https://merojob.com/login">Sign in</a>
+  `;
+  const entries = ctx.parseAlertEntries(
+    "jobs@kumarijob.com",
+    "Daily Job Alert",
+    "",
+    html,
+    "gmsg1",
+    "owner@example.org",
+  );
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].value.id, "mail-gmsg1-0");
+  assert.equal(entries[0].urlKey, "merojob.com/crm-executive-11");
+  assert.equal(entries[1].urlKey, "kumarijob.com/co/222-admin-assistant");
+});
 test("Spreadsheet formula guard and private connections", () => {
   const { ctx } = script();
   assert.equal(ctx.tables.length, 14);

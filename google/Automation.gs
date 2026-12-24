@@ -104,16 +104,114 @@ function parseAlert(from, subject, text, messageId, account) {
     pairKey: normalized(fields.Company) + "|" + normalized(fields.Title),
   };
 }
-function plain(part) {
-  if (part.mimeType === "text/plain" && part.body && part.body.data)
+function mimePartText(part, targetMime) {
+  if (part.mimeType === targetMime && part.body && part.body.data)
     return Utilities.newBlob(
       Utilities.base64DecodeWebSafe(part.body.data),
     ).getDataAsString("UTF-8");
   for (const child of part.parts || []) {
-    const value = plain(child);
+    const value = mimePartText(child, targetMime);
     if (value) return value;
   }
   return "";
+}
+function plain(part) {
+  return mimePartText(part, "text/plain");
+}
+function htmlBody(part) {
+  return mimePartText(part, "text/html");
+}
+function isPortalListingUrl(rawUrl) {
+  const m =
+    /^https:\/\/([a-z0-9.-]+\.[a-z]{2,})(\/[^\s?#]*)?(\?[^#\s]*)?(?:#[^\s]*)?$/i.exec(
+      rawUrl,
+    );
+  if (!m) return false;
+  const host = m[1].toLowerCase().replace(/^www\./, "");
+  const path = (m[2] || "").replace(/\/+$/, "");
+  if (
+    !path ||
+    /\/(?:unsubscribe|optout|preferences|settings|login|signin|register|signup|privacy|terms|contact|faq|frequently-asked|blog|about|help)(?:\/|$|\?)/i.test(
+      path,
+    )
+  )
+    return false;
+  if (host === "linkedin.com" || host.endsWith(".linkedin.com"))
+    return /^\/jobs\/view\/\d+/i.test(path);
+  return [
+    "merojob.com",
+    "kumarijob.com",
+    "jobsnepal.com",
+    "jobaxle.com",
+    "rollingnexus.com",
+  ].some((d) => host === d || host.endsWith("." + d));
+}
+function stripTags(s) {
+  return String(s || "")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+function parseAlertEntries(from, subject, text, html, messageId, account) {
+  const strict = parseAlert(from, subject, text, messageId, account);
+  if (strict) return [strict];
+  const results = [];
+  const seenUrls = new Set();
+  const srcHtml = html || "";
+  const candidates = [];
+  const anchorRe = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = anchorRe.exec(srcHtml)) !== null) {
+    candidates.push({
+      url: m[1].replace(/&amp;/g, "&").trim(),
+      label: stripTags(m[2]).slice(0, 160),
+    });
+  }
+  const summary = stripTags(srcHtml || text).slice(0, 1200);
+  let idx = 0;
+  for (const c of candidates) {
+    if (!isPortalListingUrl(c.url)) continue;
+    const urlKey = canonicalLink(c.url);
+    if (!urlKey || seenUrls.has(urlKey)) continue;
+    seenUrls.add(urlKey);
+    const host = urlKey.split("/")[0];
+    let title = c.label;
+    let company = host;
+    const parts = c.label.split(/\s+[-–|]\s+/);
+    if (parts.length >= 2 && parts[0].trim().length >= 3) {
+      title = parts[0].trim().slice(0, 160);
+      company = parts[1].trim().slice(0, 120);
+    }
+    if (!title || /^(apply|view|click|here|job|details)$/i.test(title))
+      title =
+        subject.replace(/^fwd:\s*/i, "").trim().slice(0, 160) ||
+        host + " vacancy";
+    results.push({
+      value: {
+        id: "mail-" + messageId + "-" + idx++,
+        source: host,
+        url: c.url,
+        company,
+        title,
+        location: "Kathmandu, Nepal",
+        mode: "Unspecified",
+        salary: "",
+        description: (title + "\n\n" + summary).slice(0, 9900),
+        posted: "",
+        closes: "",
+        stage: "New",
+        checked: false,
+        emailId: messageId,
+      },
+      urlKey,
+      pairKey: normalized(company) + "|" + normalized(title),
+    });
+    if (results.length >= 10) break;
+  }
+  return results;
 }
 function importMail() {
   const known = rows("Job_Listings"),
@@ -122,7 +220,7 @@ function importMail() {
     pairs = new Set(known.map((x) => x[13]));
   const response = Gmail.Users.Messages.list("me", {
     labelIds: [get("LABEL")],
-    q: 'newer_than:7d from:me subject:"[HerCareer] Job"',
+    q: "newer_than:14d",
     maxResults: 30,
   });
   let count = 0,
@@ -133,28 +231,28 @@ function importMail() {
       h = (k) =>
         (m.payload.headers.find((x) => x.name.toLowerCase() === k) || {})
           .value || "";
-    if (
-      !(m.labelIds || []).includes(get("LABEL")) ||
-      !(m.labelIds || []).includes("SENT")
-    )
-      continue;
-    const a = parseAlert(
+    if (!(m.labelIds || []).includes(get("LABEL"))) continue;
+    const entries = parseAlertEntries(
       h("from"),
       h("subject"),
       plain(m.payload),
+      htmlBody(m.payload),
       m.id,
       owner(),
     );
-    if (!a) {
+    if (!entries.length) {
       skips++;
       continue;
     }
-    if (urls.has(a.urlKey) || pairs.has(a.pairKey)) continue;
-    writeJob(a);
-    set("REV", uid());
-    urls.add(a.urlKey);
-    pairs.add(a.pairKey);
-    count++;
+    for (const a of entries) {
+      if (urls.has(a.urlKey) || pairs.has(a.pairKey)) continue;
+      writeJob(a);
+      set("REV", uid());
+      urls.add(a.urlKey);
+      pairs.add(a.pairKey);
+      count++;
+      if (count >= 10) break;
+    }
     if (count >= 10) break;
   }
   if (skips) logRun("unsupported_format", now(), "skipped", skips);
