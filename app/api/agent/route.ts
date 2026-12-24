@@ -24,6 +24,8 @@ import {
   fetchPublicJobPage,
   searchJobsWithGemini,
   scanPublicFeedOrCareerPage,
+  scanAllPublicSources,
+  extractJobFromText,
 } from "../../../lib/agent";
 
 export const maxDuration = 60;
@@ -34,8 +36,16 @@ const bodySchema = z.discriminatedUnion("action", [
     url: link,
   }),
   z.object({
+    action: z.literal("extract_text"),
+    text: z.string().min(10).max(12000),
+  }),
+  z.object({
     action: z.literal("scan_feed"),
     url: link,
+    autoSave: z.boolean().default(true),
+  }),
+  z.object({
+    action: z.literal("scan_all"),
     autoSave: z.boolean().default(true),
   }),
   z.object({
@@ -85,6 +95,11 @@ export async function POST(req: Request) {
       return Response.json({ ok: true, ...result });
     }
 
+    if (parsed.data.action === "extract_text") {
+      const result = await extractJobFromText(parsed.data.text, apiKey);
+      return Response.json({ ok: true, ...result });
+    }
+
     if (parsed.data.action === "search_jobs" && !apiKey) {
       return Response.json(
         {
@@ -102,9 +117,14 @@ export async function POST(req: Request) {
 
     let found: Job[] = [];
     let groundingSources: { title: string; url: string }[] = [];
+    let sourceReport: { name: string; count: number; note?: string }[] = [];
     let blockedReason: string | undefined;
 
-    if (parsed.data.action === "scan_feed") {
+    if (parsed.data.action === "scan_all") {
+      const allRes = await scanAllPublicSources(currentData.profile, apiKey);
+      found = allRes.jobs;
+      sourceReport = allRes.sourceReport;
+    } else if (parsed.data.action === "scan_feed") {
       const scanRes = await scanPublicFeedOrCareerPage(
         parsed.data.url,
         currentData.profile,
@@ -137,9 +157,21 @@ export async function POST(req: Request) {
       fresh.push(j);
     }
 
+    const rankedFresh = [...fresh]
+      .sort(
+        (a, b) =>
+          assess(a, currentData.profile).rank -
+          assess(b, currentData.profile).rank,
+      )
+      .slice(0, 12);
+
     let added = 0;
-    if (parsed.data.autoSave && currentData.connections.Sheets && fresh.length) {
-      for (const j of fresh) {
+    if (
+      parsed.data.autoSave &&
+      currentData.connections.Sheets &&
+      rankedFresh.length
+    ) {
+      for (const j of rankedFresh) {
         try {
           const match = assess(j, currentData.profile);
           const writeRes = await writeWorkspaceForUser(email, {
@@ -172,8 +204,9 @@ export async function POST(req: Request) {
       ok: true,
       added,
       skipped,
-      discovered: fresh,
+      discovered: rankedFresh,
       groundingSources,
+      sourceReport,
       blockedReason,
       data: currentData,
     });

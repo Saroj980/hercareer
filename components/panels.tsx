@@ -217,17 +217,70 @@ export function JobForm({
               value={pasteText}
               onChange={(e) => setPasteText(e.target.value)}
             />
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                const parsed = parseQuickJobImport(pasteText);
-                set({ ...j, ...parsed, checked: false });
-                c.report("Fields pre-filled. Review link, dates, and description.");
-              }}
-            >
-              Fill fields from text
-            </Button>
+            <div className="wrap">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  const parsed = parseQuickJobImport(pasteText);
+                  set({ ...j, ...parsed, checked: false });
+                  c.report(
+                    "Fields pre-filled. Review link, dates, and description.",
+                  );
+                }}
+              >
+                Fill fields from text
+              </Button>
+              {!c.demo && !c.offline && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={extractBusy || pasteText.trim().length < 10}
+                  onClick={async () => {
+                    setExtractBusy(true);
+                    setExtractNote("");
+                    try {
+                      const r = await fetch("/api/agent", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          action: "extract_text",
+                          text: pasteText.trim(),
+                        }),
+                      });
+                      const json = await r.json().catch(() => ({}));
+                      if (!r.ok || !json.fields) {
+                        setExtractNote(
+                          json.message || "Could not extract from text.",
+                        );
+                      } else {
+                        set({
+                          ...j,
+                          ...json.fields,
+                          title: json.fields.title || j.title,
+                          company: json.fields.company || j.company,
+                          location: json.fields.location || j.location,
+                          url: json.fields.url || j.url,
+                          description: json.fields.description || j.description,
+                          checked: false,
+                        });
+                        c.report(
+                          `Extracted fields (${json.method}). Verify link, dates, and description before saving.`,
+                        );
+                      }
+                    } catch {
+                      setExtractNote("Could not reach AI text extractor.");
+                    } finally {
+                      setExtractBusy(false);
+                    }
+                  }}
+                >
+                  {extractBusy
+                    ? "Extracting…"
+                    : "Fill with AI (Facebook / Portal post)"}
+                </Button>
+              )}
+            </div>
           </div>
         </details>
       )}
@@ -1799,6 +1852,88 @@ export function AgentPanel({ c }: { c: Controls }) {
   }
 
   const [feedUrl, setFeedUrl] = useState("https://www.lftechnology.com/careers");
+  const [postText, setPostText] = useState("");
+  const [postUrl, setPostUrl] = useState("");
+  const [sourceReport, setSourceReport] = useState<
+    { name: string; count: number; note?: string }[]
+  >([]);
+
+  async function scanAllSources() {
+    if (busy) return;
+    setBusy(true);
+    setStatusNote("");
+    setSourceReport([]);
+    try {
+      const r = await fetch("/api/agent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "scan_all",
+          autoSave: c.data.connections.Sheets,
+        }),
+      });
+      const json = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        setStatusNote(json.message || "Batch scan failed.");
+      } else {
+        if (json.data) c.applyData(json.data);
+        if (Array.isArray(json.sourceReport)) setSourceReport(json.sourceReport);
+        const msg = c.data.connections.Sheets
+          ? `Batch scan added ${json.added || 0} new top-ranked jobs (${json.skipped || 0} duplicates skipped). Review before exporting CVs.`
+          : `Found ${json.discovered?.length || 0} matching jobs. Connect Sheets in Settings to save them.`;
+        setStatusNote(msg);
+        c.report(msg);
+      }
+    } catch {
+      setStatusNote("Could not reach batch scanner.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function extractAndAddPost() {
+    if (busy || postText.trim().length < 10) return;
+    setBusy(true);
+    setStatusNote("");
+    try {
+      const combined = postUrl.trim()
+        ? `${postText.trim()}\nURL: ${postUrl.trim()}`
+        : postText.trim();
+      const r = await fetch("/api/agent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "extract_text", text: combined }),
+      });
+      const json = await r.json().catch(() => ({}));
+      const f = json.fields;
+      if (!r.ok || !f) {
+        setStatusNote(json.message || "Could not extract from pasted text.");
+      } else if (f.title && f.company && f.description && (f.url || postUrl.trim())) {
+        const job: Job = {
+          ...newJob(),
+          ...f,
+          url: f.url || postUrl.trim(),
+          checked: false,
+          stage: "New",
+        };
+        if (await c.save({ type: "job", value: job })) {
+          setPostText("");
+          setPostUrl("");
+          setStatusNote(
+            `Added "${job.title}" at ${job.company}. Open it to review details and tailor your CV.`,
+          );
+        }
+      } else {
+        setStatusNote(
+          "Extracted text, but a valid https:// post/job URL, title, and company are required. Add the post link or use Add job.",
+        );
+      }
+    } catch {
+      setStatusNote("Could not reach AI text extractor.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function scanCareerFeed() {
     if (busy || !feedUrl.trim()) return;
@@ -1903,7 +2038,68 @@ export function AgentPanel({ c }: { c: Controls }) {
       )}
 
       <div className="stack inset">
-        <h3>1. Scan a public career page or RSS feed (Free Tier)</h3>
+        <h3>1. Scan All Public Sources at Once (Free Tier)</h3>
+        <p className="muted">
+          Scans Nepal-eligible remote boards (Remotive, Himalayas) plus public
+          Kathmandu career pages (Leapfrog, F1Soft, WorldLink, Vianet,
+          Deerwalk) in one click.
+        </p>
+        <div className="wrap">
+          <Button type="button" disabled={busy} onClick={scanAllSources}>
+            {busy
+              ? "Scanning all public sources…"
+              : "Scan All Public Sources"}
+          </Button>
+        </div>
+        {sourceReport.length > 0 && (
+          <div className="wrap">
+            {sourceReport.map((s) => (
+              <span
+                key={s.name}
+                className={"chip " + (s.count > 0 ? "mint" : "")}
+                title={s.note || ""}
+              >
+                {s.name}: {s.count}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="stack inset">
+        <h3>2. Paste Facebook Hiring Post or Portal Text (Free Tier AI)</h3>
+        <label>
+          Post or job URL (https://...)
+          <input
+            type="url"
+            placeholder="https://www.facebook.com/... or https://merojob.com/..."
+            value={postUrl}
+            onChange={(e) => setPostUrl(e.target.value)}
+          />
+        </label>
+        <label>
+          Paste messy Facebook post or portal text
+          <textarea
+            rows={4}
+            placeholder="Paste the hiring post text here..."
+            value={postText}
+            onChange={(e) => setPostText(e.target.value)}
+          />
+        </label>
+        <div className="wrap">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy || postText.trim().length < 10}
+            onClick={extractAndAddPost}
+          >
+            {busy ? "Extracting…" : "Extract & Add Job"}
+          </Button>
+        </div>
+      </div>
+
+      <div className="stack inset">
+        <h3>3. Scan a single public career page or RSS feed</h3>
         <div className="wrap">
           {[
             ["Leapfrog", "https://www.lftechnology.com/careers"],
@@ -1943,7 +2139,7 @@ export function AgentPanel({ c }: { c: Controls }) {
       </div>
 
       <div className="stack inset">
-        <h3>2. Auto-import a single public job URL (Free Tier)</h3>
+        <h3>4. Auto-import a single public job URL (Free Tier)</h3>
         <div className="pair">
           <label>
             Public vacancy URL
@@ -1968,10 +2164,10 @@ export function AgentPanel({ c }: { c: Controls }) {
       </div>
 
       <div className="stack inset">
-        <h3>3. Google Search Grounding (Requires Billing-Enabled AI Studio Key)</h3>
+        <h3>5. Google Search Grounding (Requires Billing-Enabled AI Studio Key)</h3>
         <small className="muted">
           Google often restricts programmatic Google Search grounding on $0 free
-          API keys (HTTP 429). Use options 1 & 2 above for $0 free-tier scanning.
+          API keys (HTTP 429). Use options 1–4 above for $0 free-tier scanning.
         </small>
         <div className="wrap">
           {[

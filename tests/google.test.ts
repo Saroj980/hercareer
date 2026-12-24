@@ -15,6 +15,8 @@ import {
   fetchPublicJobPage,
   searchJobsWithGemini,
   scanPublicFeedOrCareerPage,
+  scanAllPublicSources,
+  extractJobFromText,
 } from "../lib/agent";
 import {
   assess,
@@ -555,4 +557,104 @@ test("Dynamic CV tailoring prompt redacts PII and assembles verified employer fa
   assert.ok(!assembled.cv.includes("Power BI"));
   assert.ok(assembled.coverLetter.includes(prof.name));
   assert.ok(assembled.coverLetter.includes("Luma Digital"));
+});
+
+test("Multi-source batch scanner aggregates remote APIs & career pages and handles 403 gracefully", async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const u = String(input);
+    if (u.startsWith("https://remotive.com/api/remote-jobs")) {
+      return Response.json({
+        jobs: [
+          {
+            id: 101,
+            url: "https://remotive.com/remote-jobs/customer-support-101",
+            title: "Customer Support Specialist",
+            company_name: "GlobalDesk",
+            candidate_required_location: "Worldwide",
+            salary: "$1,000/mo",
+            publication_date: "2026-12-20",
+            description: "<p>Respond to customer tickets via CRM.</p>",
+          },
+          {
+            id: 102,
+            url: "https://remotive.com/remote-jobs/us-only-102",
+            title: "Customer Support US",
+            company_name: "USOnly",
+            candidate_required_location: "USA Only",
+            description: "<p>US residents only.</p>",
+          },
+        ],
+      });
+    }
+    if (u.startsWith("https://himalayas.app/jobs/api")) {
+      return Response.json({
+        jobs: [
+          {
+            title: "Operations Assistant",
+            companyName: "CloudTeam",
+            locationRestrictions: [],
+            applicationLink: "https://himalayas.app/jobs/ops-1",
+            description: "<p>Daily documentation and CRM updates.</p>",
+          },
+        ],
+      });
+    }
+    if (u.includes("lftechnology.com")) {
+      return new Response(
+        `<html><head><script type="application/ld+json">${JSON.stringify({
+          "@type": "JobPosting",
+          title: "Junior IT Support",
+          hiringOrganization: { name: "Leapfrog" },
+          description: "<p>Helpdesk and troubleshooting.</p>",
+        })}</script></head><body></body></html>`,
+        { status: 200 },
+      );
+    }
+    if (u.includes("worldlink.com.np")) {
+      return new Response("Forbidden", { status: 403 });
+    }
+    if (u.includes("generativelanguage.googleapis.com")) {
+      return Response.json({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    title: "Customer Service Representative",
+                    company: "Baneshwor Mart",
+                    location: "New Baneshwor, Kathmandu",
+                    mode: "On-site",
+                    salary: "NPR 25,000",
+                    url: "https://www.facebook.com/baneshwormart/posts/12345",
+                    description: "Hiring Customer Support in Baneshwor! Send CV to hr@baneshwormart.example.",
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      });
+    }
+    return new Response("<html><body>No openings</body></html>", { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const batch = await scanAllPublicSources(sample().profile);
+    assert.ok(batch.jobs.some((j) => j.source === "Remotive"));
+    assert.ok(batch.jobs.some((j) => j.source === "Himalayas"));
+    assert.ok(!batch.jobs.some((j) => j.company === "USOnly"));
+    assert.ok(batch.sourceReport.some((r) => r.name === "WorldLink" && r.note?.includes("403")));
+
+    const fb = await extractJobFromText(
+      "Hiring Customer Support in Baneshwor! Salary 25k. https://www.facebook.com/baneshwormart/posts/12345",
+      "AIzaMockKey",
+    );
+    assert.equal(fb.method, "gemini");
+    assert.equal(fb.fields.company, "Baneshwor Mart");
+    assert.equal(fb.fields.salary, "NPR 25,000");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
