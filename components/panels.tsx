@@ -19,6 +19,7 @@ import {
   parseQuickJobImport,
   freeLearningResources,
   prioritySkillsGuide,
+  trendingSearchLinks,
 } from "../lib/model";
 import {
   assess,
@@ -28,6 +29,7 @@ import {
   fingerprint,
   trackMeta,
   factualityChecklist,
+  atsKeywordsSummary,
 } from "../lib/match";
 import type { Controls } from "./workspace";
 import {
@@ -346,6 +348,7 @@ export function Details({
   track: () => void;
 }) {
   const a = assess(j, c.data.profile),
+    kw = atsKeywordsSummary(j, c.data.profile),
     flag = caution(j);
   return (
     <div className="stack">
@@ -393,6 +396,22 @@ export function Details({
         transferable, learnable, or missing essential). Check every requirement
         against the original.
       </small>
+      <div className="inset stack">
+        <small>
+          <strong>ATS keyword coverage:</strong> {kw.coverageNote}
+        </small>
+        {kw.matched.length > 0 && (
+          <small>
+            <strong>Matched keywords:</strong> {kw.matched.join(", ")}
+          </small>
+        )}
+        {kw.missing.length > 0 && (
+          <small>
+            <strong>Missing keywords (keep off CV unless genuine):</strong>{" "}
+            {kw.missing.join(", ")}
+          </small>
+        )}
+      </div>
       {!a.items.length && (
         <p>No recognized criteria. Review the full description manually.</p>
       )}
@@ -860,19 +879,63 @@ export function Studio({
   const [show, toggle] = useState(false);
   const [aiDraft, setAiDraft] = useState("");
   const [aiBusy, setAiBusy] = useState(false);
+  const [tailoredCv, setTailoredCv] = useState("");
+  const [tailoredLetter, setTailoredLetter] = useState("");
+  const [tailorNotes, setTailorNotes] = useState<string[]>([]);
+  const [tailorBusy, setTailorBusy] = useState(false);
 
   const isBase = kind === "CV" && mode === "base";
   const j = isBase ? undefined : c.data.jobs.find((x) => x.id === id);
   const p = c.data.profile;
   const activeTrack: CVTrack = isBase ? baseTrack : track;
   const docJobId = isBase ? "base-" + baseTrack : id;
-  const text = generate(kind, p, j, activeTrack);
+  const baseText = generate(kind, p, j, activeTrack);
+  const aiCustom = kind === "CV" ? tailoredCv : tailoredLetter;
+  const isCustom = !isBase && aiCustom.trim().length > 0;
+  const text = isCustom ? aiCustom : baseText;
   const ok =
     checks.every(Boolean) &&
     !!text &&
     (isBase || (!!j && caution(j) === "Reviewed"));
   const brief = j ? assess(j, p) : null;
+  const kw = j ? atsKeywordsSummary(j, p) : null;
   const factChecks = factualityChecklist(p, j);
+
+  async function tailorWithGemini() {
+    if (!j || tailorBusy) return;
+    setTailorBusy(true);
+    try {
+      const r = await fetch("/api/ai/assist", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jobId: j.id,
+          mode: "tailor",
+          track: activeTrack,
+        }),
+      });
+      const json = await r.json();
+      if (!r.ok || !json.tailored) {
+        c.report(json.message || "Could not tailor CV with Gemini.");
+      } else {
+        setTailoredCv(json.tailored.cv || "");
+        setTailoredLetter(json.tailored.coverLetter || "");
+        setTailorNotes(
+          Array.isArray(json.tailored.factualityNotes)
+            ? json.tailored.factualityNotes
+            : [],
+        );
+        mark([false, false, false]);
+        c.report(
+          "Tailored CV & cover letter ready. Review edits and checkboxes before saving to Drive.",
+        );
+      }
+    } catch {
+      c.report("Could not reach AI tailoring endpoint.");
+    } finally {
+      setTailorBusy(false);
+    }
+  }
 
   async function draftWithGemini() {
     if (!j || aiBusy) return;
@@ -952,6 +1015,9 @@ export function Studio({
               mark([false, false, false]);
               toggle(false);
               setAiDraft("");
+              setTailoredCv("");
+              setTailoredLetter("");
+              setTailorNotes([]);
             })}
             {kind === "CV" && (
               <label>
@@ -961,6 +1027,9 @@ export function Studio({
                   onChange={(e) => {
                     setTrack(e.target.value as CVTrack);
                     mark([false, false, false]);
+                    setTailoredCv("");
+                    setTailoredLetter("");
+                    setTailorNotes([]);
                   }}
                 >
                   {tracks.map((t) => (
@@ -993,9 +1062,69 @@ export function Studio({
                     : "Cover letter"}
               </h2>
               <span className="chip">
-                {c.demo ? "Sample draft" : ok ? "Reviewed" : "Draft"}
+                {c.demo
+                  ? "Sample draft"
+                  : ok
+                    ? "Reviewed"
+                    : isCustom
+                      ? "AI tailored"
+                      : "Draft"}
               </span>
             </div>
+            {j && !isBase && c.data.aiReady && !c.demo && !c.offline && (
+              <div className="wrap">
+                <Button
+                  type="button"
+                  disabled={tailorBusy}
+                  onClick={tailorWithGemini}
+                >
+                  {tailorBusy
+                    ? "Tailoring CV & Cover Letter…"
+                    : "Tailor CV & Cover Letter with Gemini (Maximize Requirements)"}
+                </Button>
+                {isCustom && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      setTailoredCv("");
+                      setTailoredLetter("");
+                      setTailorNotes([]);
+                      mark([false, false, false]);
+                    }}
+                  >
+                    Reset to deterministic template
+                  </Button>
+                )}
+              </div>
+            )}
+            {j && kw && (
+              <div className="inset stack">
+                <small>
+                  <strong>ATS keyword coverage:</strong> {kw.coverageNote}
+                </small>
+                {kw.matched.length > 0 && (
+                  <small>
+                    <strong>Matched keywords:</strong> {kw.matched.join(", ")}
+                  </small>
+                )}
+                {kw.missing.length > 0 && (
+                  <small>
+                    <strong>Missing keywords:</strong> {kw.missing.join(", ")}
+                  </small>
+                )}
+              </div>
+            )}
+            {tailorNotes.length > 0 && isCustom && (
+              <div className="notice stack">
+                <strong>Factuality & gap notes from Gemini</strong>
+                <ul>
+                  {tailorNotes.map((n, idx) => (
+                    <li key={idx}>{n}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {j && brief && (
               <details>
                 <summary>
@@ -1029,16 +1158,34 @@ export function Studio({
                 </div>
               </details>
             )}
-            <div className={ok ? "paper approved" : "paper"}>
-              {c.demo && (
-                <div>
-                  FICTIONAL SAMPLE · PRACTICE ONLY
-                  <br />
-                  <br />
-                </div>
-              )}
-              {text}
-            </div>
+            {isCustom ? (
+              <label>
+                Tailored {kind === "CV" ? "CV" : "cover letter"} (editable —
+                verified Master Profile facts only)
+                <textarea
+                  className={ok ? "paper approved" : "paper"}
+                  rows={18}
+                  value={aiCustom}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (kind === "CV") setTailoredCv(val);
+                    else setTailoredLetter(val);
+                    mark([false, false, false]);
+                  }}
+                />
+              </label>
+            ) : (
+              <div className={ok ? "paper approved" : "paper"}>
+                {c.demo && (
+                  <div>
+                    FICTIONAL SAMPLE · PRACTICE ONLY
+                    <br />
+                    <br />
+                  </div>
+                )}
+                {text}
+              </div>
+            )}
             <h3>Review before export</h3>
             {[
               "The degree, contact details, dates and job titles are correct.",
@@ -1052,10 +1199,24 @@ export function Studio({
               ),
             )}
             {j && caution(j) !== "Reviewed" && (
-              <p className="notice">
-                Recheck this listing and its dates in Discover jobs before
-                export.
-              </p>
+              <div className="notice stack">
+                <p>
+                  Recheck this listing and its dates against the{" "}
+                  <Outside url={j.url}>original vacancy</Outside> before
+                  export.
+                </p>
+                <div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() =>
+                      c.save({ type: "job", value: { ...j, checked: true } })
+                    }
+                  >
+                    Mark original link & dates reviewed
+                  </Button>
+                </div>
+              </div>
             )}
             <div className="wrap">
               <Button disabled={!ok} onClick={() => window.print()}>
@@ -1073,6 +1234,7 @@ export function Studio({
                       track: activeTrack,
                       approved: true,
                       fingerprint: fingerprint(text),
+                      customContent: isCustom ? text : undefined,
                     })
                   }
                 >
@@ -2265,6 +2427,22 @@ export function AgentPanel({ c }: { c: Controls }) {
           >
             {busy ? "Scanning live listings…" : "Search Web with Gemini"}
           </Button>
+        </div>
+      </div>
+
+      <div className="stack inset">
+        <h3>6. Quick Search Launchers (Nepal Portals & Facebook Hiring)</h3>
+        <p className="muted">
+          Open targeted Nepal job boards or public Facebook hiring searches in
+          Kathmandu, then click your <strong>Clip to HerCareer</strong>{" "}
+          bookmarklet or paste any post into option 2 above.
+        </p>
+        <div className="wrap">
+          {trendingSearchLinks().map((item) => (
+            <Outside key={item.url} url={item.url}>
+              {item.label}
+            </Outside>
+          ))}
         </div>
       </div>
 

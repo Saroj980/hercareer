@@ -21,3 +21,10 @@ If using the local offline file (`HerCareer_Local.html`), open it in a browser, 
 ## Before leaving
 
 In local mode, always click **Save backup** and keep the JSON file private. In hosted mode, check that saves succeeded and sign out on shared devices.
+
+## Daily $0 Automation & Tailoring Workflow
+
+1. **Batch Public Scan (Discovery):** Open `Discover jobs → AI Agent Scan → Scan All Public Sources` to pull Nepal-eligible remote jobs (Remotive, Himalayas) plus public Kathmandu career pages (Leapfrog, F1Soft, WorldLink, Vianet, Deerwalk) in one click.
+2. **Portal Gmail Alerts:** Use `Sync Gmail Alerts` (or connect Apps Script triggers) for `Merojob`, `Kumari Job`, `JobsNepal`, and `LinkedIn` HTML email digests—multiple openings per email are imported automatically with tracking parameters and unsubscribe links stripped.
+3. **1-Click Facebook & Portal Clipper (Bookmarklet):** Drag **Clip to HerCareer** from `AI Agent Scan` to your browser bookmarks bar. While viewing any public Facebook company post or Nepal portal listing, click the bookmarklet to extract fields with free-tier Gemini—even if your session timed out and you need to sign in with Google first.
+4. **Ready-to-Tailor Queue & Dynamic CV Tailoring:** Top unapplied `Strong match` and `Transferable` roles without saved CVs appear in the **Ready-to-Tailor Queue**. Click **Tailor CV**, then **Tailor CV & Cover Letter with Gemini (Maximize Requirements)** to align verified Master Profile phrasing to the vacancy's ATS keywords (without ever inventing tools or learning skills), verify the checkboxes, and click **Save Doc and PDF to Drive** before submitting manually.

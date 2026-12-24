@@ -50,6 +50,7 @@ import {
   sources,
   modes,
   roleSearches,
+  trendingSearchLinks,
 } from "../lib/model";
 import {
   backup,
@@ -1039,8 +1040,71 @@ export default function Workspace({
                       </Outside>
                     ))}
                   </div>
+                  <h3>Trending Nepal portals & Facebook Kathmandu hiring</h3>
+                  <div className="wrap">
+                    {trendingSearchLinks().map((item) => (
+                      <Outside key={item.url} url={item.url}>
+                        {item.label}
+                      </Outside>
+                    ))}
+                  </div>
                 </section>
               )}
+              {page === "Discover jobs" &&
+                (() => {
+                  const readyQueue = active
+                    .filter((j) => {
+                      const b = assess(j, profile).band;
+                      return (
+                        (b === "Strong match" || b === "Transferable") &&
+                        !data.files.some(
+                          (f) => f.jobId === j.id && f.kind === "CV",
+                        )
+                      );
+                    })
+                    .slice(0, 5);
+                  return readyQueue.length > 0 ? (
+                    <section className="card pad stack">
+                      <div className="between">
+                        <h2>Ready-to-Tailor Queue ({readyQueue.length})</h2>
+                        <span className="chip mint">No CV drafted yet</span>
+                      </div>
+                      <p className="muted">
+                        Strong match and transferable unapplied roles waiting for
+                        a tailored CV. Review dates on unverified listings
+                        before saving to Drive.
+                      </p>
+                      <div className="stack">
+                        {readyQueue.map((j) => (
+                          <div key={j.id} className="between inset">
+                            <div>
+                              <strong>{j.title}</strong> · {j.company}{" "}
+                              <span className="chip">
+                                {assess(j, profile).band}
+                              </span>{" "}
+                              <span className="chip sand">{caution(j)}</span>
+                            </div>
+                            <div className="wrap">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => open(j)}
+                              >
+                                Review
+                              </Button>
+                              <Button
+                                type="button"
+                                onClick={() => go("CV studio", j)}
+                              >
+                                Tailor CV
+                              </Button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  ) : null;
+                })()}
               <section className="card">
                 <div className="toolbar">
                   <label className="search">
@@ -1169,7 +1233,7 @@ export default function Workspace({
           )}
           {(page === "CV studio" || page === "Cover letters") && (
             <Studio
-              key={page + selected + data.revision}
+              key={page + selected}
               c={c}
               initial={current}
               kind={page === "CV studio" ? "CV" : "Letter"}
