@@ -1,4 +1,5 @@
 import Workspace from "../components/workspace";
+import { ClipStash } from "../components/clip-stash";
 import { session, configured } from "../lib/server";
 export const dynamic = "force-dynamic";
 export default async function Page({
@@ -11,6 +12,7 @@ export default async function Page({
   const err = (await searchParams).error;
   return (
     <main className="login">
+      <ClipStash />
       <article className="card">
         <div className="banner">
           <h1>HerCareer AI</h1>

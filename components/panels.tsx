@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { prepareDraft } from "../lib/local";
+import { prepareDraft, buildBookmarkletHref } from "../lib/local";
 import { Button } from "./ui/button";
 import {
   day,
@@ -135,13 +135,27 @@ function pickJob(c: Controls, id: string, set: (s: string) => void) {
 export function JobForm({
   c,
   initial,
+  prefill,
   done,
 }: {
   c: Controls;
   initial?: Job;
+  prefill?: Partial<Job>;
   done: (j: Job) => void;
 }) {
-  const [j, set] = useState<Job>(initial || newJob);
+  const [j, set] = useState<Job>(() => {
+    if (initial) return initial;
+    if (prefill) {
+      const base = newJob();
+      return {
+        ...base,
+        ...prefill,
+        source: prefill.source || (prefill.url ? sourceFor(prefill.url) : base.source),
+        checked: false,
+      };
+    }
+    return newJob();
+  });
   const [pasteText, setPasteText] = useState("");
   const [extractBusy, setExtractBusy] = useState(false);
   const [extractNote, setExtractNote] = useState("");
@@ -2036,6 +2050,46 @@ export function AgentPanel({ c }: { c: Controls }) {
           key).
         </div>
       )}
+
+      <div className="stack inset">
+        <h3>1-Click Facebook & Portal Clipper (Bookmarklet)</h3>
+        <p className="muted">
+          Drag this button to your browser bookmarks bar. When viewing any
+          Facebook group/company post, Merojob, or LinkedIn vacancy, click it to
+          extract and pre-fill the job here (survives Google sign-in if your
+          session expired).
+        </p>
+        <div className="wrap">
+          <Button asChild>
+            <a
+              href={
+                typeof window !== "undefined"
+                  ? buildBookmarkletHref(window.location.origin)
+                  : "#clip"
+              }
+              onClick={(e) => {
+                e.preventDefault();
+                c.report(
+                  "Drag this link to your bookmarks bar, or use Copy Bookmarklet Code.",
+                );
+              }}
+            >
+              Clip to HerCareer
+            </a>
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              if (typeof window !== "undefined") {
+                void copy(buildBookmarkletHref(window.location.origin), c);
+              }
+            }}
+          >
+            Copy Bookmarklet Code
+          </Button>
+        </div>
+      </div>
 
       <div className="stack inset">
         <h3>1. Scan All Public Sources at Once (Free Tier)</h3>

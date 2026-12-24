@@ -28,6 +28,7 @@ import {
 } from "../lib/match";
 import { account, nonce, seal, unpack } from "../lib/security";
 import { oauthConfigured, sealTokenState } from "../lib/server";
+import { decodeClipPayload, buildBookmarkletHref } from "../lib/local";
 import {
   hasDriveScope,
   hasGmailScope,
@@ -701,4 +702,53 @@ test("Gmail portal HTML digest parser extracts multiple portal jobs, strips trac
   );
   assert.equal(strict.length, 1);
   assert.equal(strict[0].value.id, "mail-msg-100");
+});
+
+test("decodeClipPayload decodes UTF-8 base64url clip hash and rejects malformed or oversized payloads", () => {
+  const payload = JSON.stringify({
+    url: "https://www.facebook.com/baneshwormart/posts/12345",
+    text: "Hiring Customer Support Executive — Kathmandu (25k)",
+  });
+  const encoded = Buffer.from(payload, "utf8")
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+
+  const decoded = decodeClipPayload(`#clip=${encoded}`);
+  assert.deepEqual(decoded, {
+    url: "https://www.facebook.com/baneshwormart/posts/12345",
+    text: "Hiring Customer Support Executive — Kathmandu (25k)",
+  });
+
+  // Malformed base64 / invalid JSON
+  assert.equal(decodeClipPayload("#clip=!!!notbase64!!!"), null);
+  assert.equal(
+    decodeClipPayload(
+      `#clip=${Buffer.from("{bad json", "utf8").toString("base64url")}`,
+    ),
+    null,
+  );
+  // Non-HTTPS URL rejected
+  assert.equal(
+    decodeClipPayload(
+      `#clip=${Buffer.from(
+        JSON.stringify({ url: "http://merojob.com/j/1", text: "Support" }),
+        "utf8",
+      ).toString("base64url")}`,
+    ),
+    null,
+  );
+  // Oversized payload > 16000 chars rejected
+  assert.equal(decodeClipPayload(`#clip=${"A".repeat(16001)}`), null);
+
+  const href = buildBookmarkletHref("https://hercareervercel.vercel.app");
+  assert.ok(href.startsWith("javascript:"));
+  assert.ok(
+    decodeURIComponent(href).includes(
+      "https://hercareervercel.vercel.app/#clip=",
+    ),
+  );
+  assert.ok(!href.includes("AIza"));
+  assert.ok(!href.includes("SESSION_SECRET"));
 });
