@@ -16,7 +16,14 @@ import {
   searchJobsWithGemini,
   scanPublicFeedOrCareerPage,
 } from "../lib/agent";
-import { assess, generate, manual, trackMeta } from "../lib/match";
+import {
+  assess,
+  generate,
+  manual,
+  trackMeta,
+  tailorPrompt,
+  assembleTailoredDocuments,
+} from "../lib/match";
 import { account, nonce, seal, unpack } from "../lib/security";
 import { oauthConfigured, sealTokenState } from "../lib/server";
 import {
@@ -508,4 +515,44 @@ test("Public RSS and career page scan works on free tier with flash-lite fallbac
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test("Dynamic CV tailoring prompt redacts PII and assembles verified employer facts cleanly", () => {
+  const d = sample();
+  const prof = { ...d.profile, learningSkills: "Power BI, Jira" };
+  const job = d.jobs[0];
+  const prompt = tailorPrompt(job, prof, "customer_success");
+  assert.ok(!prompt.includes(prof.email));
+  assert.ok(!prompt.includes(prof.phone));
+  assert.ok(!prompt.includes(prof.name));
+  assert.ok(prompt.includes("Customer Success & CRM Executive"));
+
+  const assembled = assembleTailoredDocuments(
+    {
+      summary: "Customer service and CRM specialist focused on online order resolution.",
+      skillsOrder: ["CRM", "Customer service", "Power BI"],
+      experienceBullets: [
+        [
+          "Resolved customer inquiries and updated CRM records.",
+          "Coordinated order fulfillment and daily reporting.",
+        ],
+      ],
+      coverLetterParagraphs: [
+        "I am applying for Customer Success Associate at Luma Digital.",
+        "In my role at Sample Store, I handled customer inquiries and CRM updates.",
+      ],
+      matchedKeywords: ["CRM", "Customer service"],
+      missingKeywords: ["Power BI"],
+      factualityNotes: ["Confirm daily inquiry volume before sending."],
+    },
+    job,
+    prof,
+    "customer_success",
+  );
+  assert.ok(assembled.cv.includes(prof.name));
+  assert.ok(assembled.cv.includes(prof.email));
+  assert.ok(assembled.cv.includes(prof.history[0].dates));
+  assert.ok(!assembled.cv.includes("Power BI"));
+  assert.ok(assembled.coverLetter.includes(prof.name));
+  assert.ok(assembled.coverLetter.includes("Luma Digital"));
 });

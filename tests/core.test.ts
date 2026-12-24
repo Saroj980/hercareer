@@ -10,7 +10,7 @@ import {
   jobSchema,
   actionSchema,
 } from "../lib/model";
-import { assess, generate, manual } from "../lib/match";
+import { assess, generate, manual, atsKeywordsSummary } from "../lib/match";
 import {
   account,
   seal,
@@ -256,4 +256,21 @@ test("Trending search launchers cover Nepal portals and Facebook Kathmandu hirin
   for (const item of links) {
     assert.ok(item.url.startsWith("https://"));
   }
+});
+test("ATS keyword summary lists matched verified skills and missing gaps without learningSkills", () => {
+  const prof = {
+    ...p,
+    learningSkills: "Jira, Power BI",
+  };
+  const job = {
+    ...j,
+    description:
+      "Customer service and CRM updates required. Jira and Power BI preferred.",
+  };
+  const summary = atsKeywordsSummary(job, prof);
+  assert.ok(summary.matched.includes("Customer service"));
+  assert.ok(summary.matched.includes("CRM"));
+  assert.ok(summary.missing.includes("Jira"));
+  assert.ok(!summary.matched.includes("Jira"));
+  assert.ok(summary.coverageNote.length > 0);
 });
