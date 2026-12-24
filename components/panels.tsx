@@ -1,5 +1,9 @@
-import { useState, type ReactNode } from "react";
-import { prepareDraft, buildBookmarkletHref } from "../lib/local";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  prepareDraft,
+  buildBookmarkletHref,
+  attachBookmarkletHref,
+} from "../lib/local";
 import { Button } from "./ui/button";
 import {
   day,
@@ -30,6 +34,7 @@ import {
   trackMeta,
   factualityChecklist,
   atsKeywordsSummary,
+  prepareDocumentExport,
 } from "../lib/match";
 import type { Controls } from "./workspace";
 import {
@@ -879,20 +884,37 @@ export function Studio({
   const [show, toggle] = useState(false);
   const [aiDraft, setAiDraft] = useState("");
   const [aiBusy, setAiBusy] = useState(false);
-  const [tailoredCv, setTailoredCv] = useState("");
-  const [tailoredLetter, setTailoredLetter] = useState("");
-  const [tailorNotes, setTailorNotes] = useState<string[]>([]);
+  const [localTailored, setLocalTailored] = useState<
+    Record<
+      string,
+      {
+        cv: string;
+        coverLetter: string;
+        factualityNotes: string[];
+        track: string;
+      }
+    >
+  >({});
   const [tailorBusy, setTailorBusy] = useState(false);
 
   const isBase = kind === "CV" && mode === "base";
   const j = isBase ? undefined : c.data.jobs.find((x) => x.id === id);
   const p = c.data.profile;
-  const activeTrack: CVTrack = isBase ? baseTrack : track;
+  const entry =
+    j && !isBase ? (c.tailoredByJob?.[j.id] ?? localTailored[j.id]) : undefined;
+  const activeTrack: CVTrack = isBase
+    ? baseTrack
+    : kind === "Letter" && entry?.track && tracks.includes(entry.track as CVTrack)
+      ? (entry.track as CVTrack)
+      : track;
   const docJobId = isBase ? "base-" + baseTrack : id;
   const baseText = generate(kind, p, j, activeTrack);
+  const tailoredCv = entry?.cv || "";
+  const tailoredLetter = entry?.coverLetter || "";
+  const tailorNotes = entry?.factualityNotes || [];
   const aiCustom = kind === "CV" ? tailoredCv : tailoredLetter;
   const isCustom = !isBase && aiCustom.trim().length > 0;
-  const text = isCustom ? aiCustom : baseText;
+  const text = prepareDocumentExport(isCustom ? aiCustom : baseText, isCustom);
   const ok =
     checks.every(Boolean) &&
     !!text &&
@@ -900,6 +922,29 @@ export function Studio({
   const brief = j ? assess(j, p) : null;
   const kw = j ? atsKeywordsSummary(j, p) : null;
   const factChecks = factualityChecklist(p, j);
+
+  function updateTailored(
+    next: {
+      cv: string;
+      coverLetter: string;
+      factualityNotes: string[];
+      track: string;
+    } | null,
+  ) {
+    if (!j) return;
+    if (c.setTailored) {
+      c.setTailored(j.id, next);
+    } else {
+      setLocalTailored((prev) => {
+        if (!next) {
+          const copyMap = { ...prev };
+          delete copyMap[j.id];
+          return copyMap;
+        }
+        return { ...prev, [j.id]: next };
+      });
+    }
+  }
 
   async function tailorWithGemini() {
     if (!j || tailorBusy) return;
@@ -918,13 +963,14 @@ export function Studio({
       if (!r.ok || !json.tailored) {
         c.report(json.message || "Could not tailor CV with Gemini.");
       } else {
-        setTailoredCv(json.tailored.cv || "");
-        setTailoredLetter(json.tailored.coverLetter || "");
-        setTailorNotes(
-          Array.isArray(json.tailored.factualityNotes)
+        updateTailored({
+          cv: json.tailored.cv || "",
+          coverLetter: json.tailored.coverLetter || "",
+          factualityNotes: Array.isArray(json.tailored.factualityNotes)
             ? json.tailored.factualityNotes
             : [],
-        );
+          track: activeTrack,
+        });
         mark([false, false, false]);
         c.report(
           "Tailored CV & cover letter ready. Review edits and checkboxes before saving to Drive.",
@@ -1015,9 +1061,6 @@ export function Studio({
               mark([false, false, false]);
               toggle(false);
               setAiDraft("");
-              setTailoredCv("");
-              setTailoredLetter("");
-              setTailorNotes([]);
             })}
             {kind === "CV" && (
               <label>
@@ -1025,11 +1068,12 @@ export function Studio({
                 <select
                   value={track}
                   onChange={(e) => {
-                    setTrack(e.target.value as CVTrack);
+                    const nextTrack = e.target.value as CVTrack;
+                    setTrack(nextTrack);
                     mark([false, false, false]);
-                    setTailoredCv("");
-                    setTailoredLetter("");
-                    setTailorNotes([]);
+                    if (entry && entry.track !== nextTrack) {
+                      updateTailored(null);
+                    }
                   }}
                 >
                   {tracks.map((t) => (
@@ -1087,9 +1131,7 @@ export function Studio({
                     type="button"
                     variant="outline"
                     onClick={() => {
-                      setTailoredCv("");
-                      setTailoredLetter("");
-                      setTailorNotes([]);
+                      updateTailored(null);
                       mark([false, false, false]);
                     }}
                   >
@@ -1158,34 +1200,43 @@ export function Studio({
                 </div>
               </details>
             )}
-            {isCustom ? (
-              <label>
-                Tailored {kind === "CV" ? "CV" : "cover letter"} (editable —
-                verified Master Profile facts only)
-                <textarea
-                  className={ok ? "paper approved" : "paper"}
-                  rows={18}
-                  value={aiCustom}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (kind === "CV") setTailoredCv(val);
-                    else setTailoredLetter(val);
-                    mark([false, false, false]);
-                  }}
-                />
-              </label>
-            ) : (
-              <div className={ok ? "paper approved" : "paper"}>
-                {c.demo && (
-                  <div>
-                    FICTIONAL SAMPLE · PRACTICE ONLY
-                    <br />
-                    <br />
-                  </div>
-                )}
-                {text}
-              </div>
+            {isCustom && (
+              <details open className="inset">
+                <summary>
+                  Edit tailored {kind === "CV" ? "CV" : "cover letter"} (verified
+                  Master Profile facts only)
+                </summary>
+                <div className="stack">
+                  <textarea
+                    aria-label={`Edit tailored ${kind === "CV" ? "CV" : "cover letter"}`}
+                    rows={14}
+                    value={aiCustom}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (entry) {
+                        updateTailored({
+                          ...entry,
+                          ...(kind === "CV"
+                            ? { cv: val }
+                            : { coverLetter: val }),
+                        });
+                      }
+                      mark([false, false, false]);
+                    }}
+                  />
+                </div>
+              </details>
             )}
+            <div className={ok ? "paper approved" : "paper"}>
+              {c.demo && (
+                <div>
+                  FICTIONAL SAMPLE · PRACTICE ONLY
+                  <br />
+                  <br />
+                </div>
+              )}
+              {text}
+            </div>
             <h3>Review before export</h3>
             {[
               "The degree, contact details, dates and job titles are correct.",
@@ -1981,6 +2032,12 @@ export function Connections({ c, reset }: { c: Controls; reset: () => void }) {
 }
 
 export function AgentPanel({ c }: { c: Controls }) {
+  const bookmarkletRef = useRef<HTMLAnchorElement | null>(null);
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      attachBookmarkletHref(bookmarkletRef.current, window.location.origin);
+    }
+  }, []);
   const [query, setQuery] = useState(
     "Customer Support Executive, CRM Executive, Operations Assistant Kathmandu",
   );
@@ -2224,11 +2281,8 @@ export function AgentPanel({ c }: { c: Controls }) {
         <div className="wrap">
           <Button asChild>
             <a
-              href={
-                typeof window !== "undefined"
-                  ? buildBookmarkletHref(window.location.origin)
-                  : "#clip"
-              }
+              ref={bookmarkletRef}
+              href="#clip-bookmarklet"
               onClick={(e) => {
                 e.preventDefault();
                 c.report(

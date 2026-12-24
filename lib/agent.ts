@@ -78,7 +78,12 @@ export function extractJsonBlock(raw: string): unknown {
 export async function callGemini(
   apiKey: string,
   prompt: string,
-  opts: { useSearch?: boolean; jsonMode?: boolean; timeoutMs?: number } = {},
+  opts: {
+    useSearch?: boolean;
+    jsonMode?: boolean;
+    timeoutMs?: number;
+    allowFallback?: boolean;
+  } = {},
 ): Promise<{
   text: string;
   groundingSources: { title: string; url: string }[];
@@ -98,9 +103,10 @@ export async function callGemini(
     body.tools = [{ google_search: {} }];
   }
 
-  const models = opts.useSearch
-    ? ["gemini-2.5-flash"]
-    : ["gemini-2.5-flash", "gemini-2.5-flash-lite"];
+  const models =
+    opts.useSearch || opts.allowFallback === false
+      ? ["gemini-2.5-flash"]
+      : ["gemini-2.5-flash", "gemini-2.5-flash-lite"];
 
   let resp: Response | null = null;
   let errText = "";
@@ -462,6 +468,11 @@ export async function scanPublicFeedOrCareerPage(
   rawUrl: string,
   profile: Profile,
   apiKey?: string,
+  opts: {
+    fetchTimeoutMs?: number;
+    geminiTimeoutMs?: number;
+    allowFallback?: boolean;
+  } = {},
 ): Promise<{
   jobs: Job[];
   blockedReason?: string;
@@ -475,7 +486,7 @@ export async function scanPublicFeedOrCareerPage(
       method: "GET",
       redirect: "follow",
       cache: "no-store",
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(opts.fetchTimeoutMs || 15000),
       headers: {
         "User-Agent": "HerCareerAI-PublicFeedReader/1.0",
         Accept: "application/rss+xml,application/atom+xml,text/xml,text/html",
@@ -604,7 +615,11 @@ export async function scanPublicFeedOrCareerPage(
     .filter(Boolean)
     .join("\n\n");
 
-  const { text } = await callGemini(apiKey, prompt, { jsonMode: true });
+  const { text } = await callGemini(apiKey, prompt, {
+    jsonMode: true,
+    timeoutMs: opts.geminiTimeoutMs,
+    allowFallback: opts.allowFallback,
+  });
   const parsed = extractJsonBlock(text);
   const arr = Array.isArray(parsed)
     ? parsed
@@ -657,14 +672,26 @@ const ROLE_MATCH_RE =
   /customer|support|crm|service|success|admin|office|operation|coordinator|assistant|back office|order|helpdesk|application support|data entry|reception/i;
 
 const NEPAL_REMOTE_RE =
-  /worldwide|anywhere|global|remote|nepal|asia|apac|south asia|international/i;
+  /\b(?:worldwide|anywhere|global|nepal|asia|apac|south asia|international)\b/i;
+
+const RESTRICTED_ONLY_RE =
+  /\b(?:us|usa|united states|uk|europe|eu|canada|australia|latam|emea|north america)\s+only\b|\bonly\s+(?:in\s+)?(?:us|usa|the us|uk|eu|europe|canada|australia)\b/i;
+
+export function isNepalEligibleLocation(loc: string): boolean {
+  const s = loc.trim();
+  if (!s) return true;
+  if (RESTRICTED_ONLY_RE.test(s) && !/\b(?:nepal|worldwide|anywhere)\b/i.test(s)) {
+    return false;
+  }
+  return NEPAL_REMOTE_RE.test(s);
+}
 
 export async function fetchRemotiveJobs(): Promise<Job[]> {
   const res = await fetch(
     "https://remotive.com/api/remote-jobs?category=customer-support&limit=25",
     {
       cache: "no-store",
-      signal: AbortSignal.timeout(12000),
+      signal: AbortSignal.timeout(8000),
       headers: { "User-Agent": "HerCareerAI-PublicFeed/1.0" },
     },
   );
@@ -675,7 +702,7 @@ export async function fetchRemotiveJobs(): Promise<Job[]> {
   const out: Job[] = [];
   for (const item of items) {
     const loc = String(item?.candidate_required_location || "").trim();
-    if (loc && !NEPAL_REMOTE_RE.test(loc)) continue;
+    if (loc && !isNepalEligibleLocation(loc)) continue;
     const title = String(item?.title || "").trim().slice(0, 180);
     const company = String(item?.company_name || "").trim().slice(0, 180);
     const rawUrl = String(item?.url || "").trim();
@@ -705,7 +732,7 @@ export async function fetchRemotiveJobs(): Promise<Job[]> {
 export async function fetchHimalayasJobs(): Promise<Job[]> {
   const res = await fetch("https://himalayas.app/jobs/api?limit=30", {
     cache: "no-store",
-    signal: AbortSignal.timeout(12000),
+    signal: AbortSignal.timeout(8000),
     headers: { "User-Agent": "HerCareerAI-PublicFeed/1.0" },
   });
   if (!res.ok) return [];
@@ -723,7 +750,7 @@ export async function fetchHimalayasJobs(): Promise<Job[]> {
       .map((r: any) => (typeof r === "string" ? r : r?.name || r?.alpha2 || ""))
       .filter(Boolean)
       .join(", ");
-    if (restrictions.length > 0 && !NEPAL_REMOTE_RE.test(locText)) continue;
+    if (restrictions.length > 0 && !isNepalEligibleLocation(locText)) continue;
     const company = String(item?.companyName || "").trim().slice(0, 180);
     const rawUrl = String(item?.applicationLink || item?.guid || "").trim();
     const desc = stripHtml(
@@ -774,9 +801,18 @@ export async function scanAllPublicSources(
   const jobs: Job[] = [];
   const sourceReport: { name: string; count: number; note?: string }[] = [];
 
-  const [remotive, himalayas] = await Promise.all([
+  const [remotive, himalayas, ...siteSettled] = await Promise.all([
     fetchRemotiveJobs().catch(() => [] as Job[]),
     fetchHimalayasJobs().catch(() => [] as Job[]),
+    ...PUBLIC_CAREER_TARGETS.map(([, url]) =>
+      scanPublicFeedOrCareerPage(url, profile, apiKey, {
+        fetchTimeoutMs: 7000,
+        geminiTimeoutMs: 12000,
+        allowFallback: false,
+      })
+        .then((ok) => ({ ok: true as const, res: ok }))
+        .catch((err) => ({ ok: false as const, err })),
+    ),
   ]);
   jobs.push(...remotive, ...himalayas);
   sourceReport.push(
@@ -784,23 +820,26 @@ export async function scanAllPublicSources(
     { name: "Himalayas (Nepal-eligible remote)", count: himalayas.length },
   );
 
-  for (const [name, url] of PUBLIC_CAREER_TARGETS) {
-    try {
-      const res = await scanPublicFeedOrCareerPage(url, profile, apiKey);
-      jobs.push(...res.jobs);
+  PUBLIC_CAREER_TARGETS.forEach(([name], idx) => {
+    const item = siteSettled[idx];
+    if (item.ok) {
+      jobs.push(...item.res.jobs);
       sourceReport.push({
         name,
-        count: res.jobs.length,
-        note: res.jobs.length ? undefined : res.blockedReason,
+        count: item.res.jobs.length,
+        note: item.res.jobs.length ? undefined : item.res.blockedReason,
       });
-    } catch (e) {
+    } else {
       sourceReport.push({
         name,
         count: 0,
-        note: e instanceof Error ? e.message.slice(0, 120) : "Skipped",
+        note:
+          item.err instanceof Error
+            ? item.err.message.slice(0, 120)
+            : "Skipped",
       });
     }
-  }
+  });
 
   return { jobs, sourceReport };
 }

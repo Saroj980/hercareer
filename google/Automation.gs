@@ -121,37 +121,88 @@ function plain(part) {
 function htmlBody(part) {
   return mimePartText(part, "text/html");
 }
-function isPortalListingUrl(rawUrl) {
+function sanitizePortalUrl(rawUrl) {
+  if (!rawUrl || /\s/.test(rawUrl)) return null;
   const m =
-    /^https:\/\/([a-z0-9.-]+\.[a-z]{2,})(\/[^\s?#]*)?(\?[^#\s]*)?(?:#[^\s]*)?$/i.exec(
+    /^https:\/\/([^@\s/?#]+)(\/[^\s?#]*)?(\?[^#\s]*)?(?:#[^\s]*)?$/i.exec(
       rawUrl,
     );
-  if (!m) return false;
-  const host = m[1].toLowerCase().replace(/^www\./, "");
+  if (!m) return null;
+  const host = m[1].toLowerCase();
   const path = (m[2] || "").replace(/\/+$/, "");
+  const search = m[3] || "";
   if (
     !path ||
-    /\/(?:unsubscribe|optout|preferences|settings|login|signin|register|signup|privacy|terms|contact|faq|frequently-asked|blog|about|help)(?:\/|$|\?)/i.test(
+    /\/(?:unsubscribe[^/]*|opt-?out[^/]*|preferences|manage-preferences|settings|login|sign-?in|register|sign-?up|privacy[^/]*|terms[^/]*|contact[^/]*|faq|frequently-asked[^/]*|blog|about[^/]*|help[^/]*|search|categor(?:y|ies)|employer(?:s)?|compan(?:y|ies)|my-?profile|profile|dashboard|applications?|saved-?jobs?|notifications?|job-?alerts?|alerts?|forgot-?password|reset-?password)(?:\/|$)/i.test(
       path,
+    ) ||
+    /[?&](?:action|type|mode|page)=(?:unsubscribe|optout|opt-out|manage_preferences|login|signin|privacy|terms)\b|[?&]unsubscribe=/i.test(
+      search,
     )
   )
-    return false;
-  if (host === "linkedin.com" || host.endsWith(".linkedin.com"))
-    return /^\/jobs\/view\/\d+/i.test(path);
-  return [
+    return null;
+  const isLinkedIn = host === "linkedin.com" || host === "www.linkedin.com";
+  const isNepalPortal = [
     "merojob.com",
     "kumarijob.com",
     "jobsnepal.com",
     "jobaxle.com",
     "rollingnexus.com",
-  ].some((d) => host === d || host.endsWith("." + d));
+  ].some((d) => host === d || host === "www." + d);
+  if (!isLinkedIn && !isNepalPortal) return null;
+  if (isLinkedIn && !/^\/jobs\/view\/\d+/i.test(path)) return null;
+  if (rawUrl.length <= 1600) return rawUrl;
+  const canonicalUrl = "https://" + canonicalLink(rawUrl);
+  return canonicalUrl.length <= 1600 ? canonicalUrl : null;
 }
-function stripTags(s) {
+function isPortalListingUrl(rawUrl) {
+  return sanitizePortalUrl(rawUrl) !== null;
+}
+function portalSourceName(hostKey) {
+  const map = {
+    "merojob.com": "Merojob",
+    "kumarijob.com": "Kumari Job",
+    "jobsnepal.com": "JobsNepal",
+    "jobaxle.com": "JobAxle",
+    "rollingnexus.com": "Rolling Nexus",
+    "linkedin.com": "LinkedIn",
+  };
+  return map[hostKey] || hostKey;
+}
+function slugTitleFromUrl(rawUrl) {
+  const m = /^https:\/\/[^/]+(\/[^?#]*)/.exec(rawUrl);
+  const segs = ((m && m[1]) || "").split("/").filter(Boolean);
+  const last = segs[segs.length - 1] || "";
+  if (!last) return "";
+  if (/^\d+$/.test(last)) return "#" + last;
+  return last
+    .replace(/[-_]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/\b\w/g, (c) => c.toUpperCase())
+    .slice(0, 140);
+}
+function decodeEntities(s) {
   return String(s || "")
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
     .replace(/&nbsp;/gi, " ")
     .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&ndash;/gi, "-")
+    .replace(/&mdash;/gi, "—")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&#(\d+);/g, (_, n) => {
+      const code = Number(n);
+      return code >= 32 && code <= 8212 ? String.fromCharCode(code) : " ";
+    });
+}
+function stripTags(s) {
+  return decodeEntities(
+    String(s || "")
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " "),
+  )
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -166,40 +217,55 @@ function parseAlertEntries(from, subject, text, html, messageId, account) {
   let m;
   while ((m = anchorRe.exec(srcHtml)) !== null) {
     candidates.push({
-      url: m[1].replace(/&amp;/g, "&").trim(),
+      url: decodeEntities(m[1]).trim(),
       label: stripTags(m[2]).slice(0, 160),
     });
   }
+  if (!candidates.length && text) {
+    const plainRe = /https:\/\/[^\s<>")]+/gi;
+    while ((m = plainRe.exec(text)) !== null) {
+      candidates.push({ url: m[0].trim(), label: subject.slice(0, 120) });
+    }
+  }
   const summary = stripTags(srcHtml || text).slice(0, 1200);
+  const cleanSubject = subject.replace(/^fwd:\s*/i, "").trim().slice(0, 140);
+  const genericRe =
+    /^(?:apply|view|click|here|job|jobs|details|see|read|open|learn)(?:\s+(?:now|job|more|details|here|listing|opening|position|role))*$/i;
   let idx = 0;
   for (const c of candidates) {
-    if (!isPortalListingUrl(c.url)) continue;
-    const urlKey = canonicalLink(c.url);
+    const safeUrl = sanitizePortalUrl(c.url);
+    if (!safeUrl) continue;
+    const urlKey = canonicalLink(safeUrl);
     if (!urlKey || seenUrls.has(urlKey)) continue;
     seenUrls.add(urlKey);
-    const host = urlKey.split("/")[0];
+    const hostKey = urlKey.split("/")[0];
+    const src = portalSourceName(hostKey);
     let title = c.label;
-    let company = host;
-    const parts = c.label.split(/\s+[-–|]\s+/);
+    let company = src;
+    const parts = c.label.split(/\s+[-–—|]\s+/);
     if (parts.length >= 2 && parts[0].trim().length >= 3) {
       title = parts[0].trim().slice(0, 160);
       company = parts[1].trim().slice(0, 120);
     }
-    if (!title || /^(apply|view|click|here|job|details)$/i.test(title))
-      title =
-        subject.replace(/^fwd:\s*/i, "").trim().slice(0, 160) ||
-        host + " vacancy";
+    if (!title || genericRe.test(title)) {
+      const slug = slugTitleFromUrl(safeUrl);
+      if (slug && !slug.startsWith("#")) title = slug;
+      else
+        title = (
+          (cleanSubject || src + " vacancy") + (slug ? " " + slug : "")
+        ).slice(0, 160);
+    }
     results.push({
       value: {
         id: "mail-" + messageId + "-" + idx++,
-        source: host,
-        url: c.url,
+        source: src,
+        url: safeUrl,
         company,
         title,
         location: "Kathmandu, Nepal",
         mode: "Unspecified",
         salary: "",
-        description: (title + "\n\n" + summary).slice(0, 9900),
+        description: (title + " (" + src + ")\n\n" + summary).slice(0, 9900),
         posted: "",
         closes: "",
         stage: "New",

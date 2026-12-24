@@ -98,6 +98,12 @@ const icons = [
 ];
 const brandIcons = [Layers, Hexagon, AudioLines, Flower2, Sun, Building2];
 export type Page = (typeof pages)[number];
+export type TailoredDraft = {
+  cv: string;
+  coverLetter: string;
+  factualityNotes: string[];
+  track: string;
+};
 export type Controls = {
   data: Data;
   demo: boolean;
@@ -107,6 +113,8 @@ export type Controls = {
   report: (s: string) => void;
   refresh: () => Promise<void>;
   applyData: (d: Data) => void;
+  tailoredByJob?: Record<string, TailoredDraft>;
+  setTailored?: (jobId: string, entry: TailoredDraft | null) => void;
 };
 const localKey = "hercareer-demo-2";
 const upsert = <T extends { id: string }>(items: T[], value: T) =>
@@ -156,6 +164,9 @@ export default function Workspace({
     [dialog, setDialog] = useState(""),
     [clipPrefill, setClipPrefill] = useState<Partial<Job> | undefined>(
       undefined,
+    ),
+    [tailoredByJob, setTailoredByJob] = useState<Record<string, TailoredDraft>>(
+      {},
     ),
     [selected, select] = useState(""),
     [search, setSearch] = useState(""),
@@ -356,7 +367,17 @@ export default function Workspace({
     setError("");
     window.scrollTo(0, 0);
   }
-  const c = {
+  function setTailored(jobId: string, entry: TailoredDraft | null) {
+    setTailoredByJob((prev) => {
+      if (!entry) {
+        const next = { ...prev };
+        delete next[jobId];
+        return next;
+      }
+      return { ...prev, [jobId]: entry };
+    });
+  }
+  const c: Controls = {
     data,
     demo,
     offline,
@@ -365,6 +386,8 @@ export default function Workspace({
     report,
     refresh: load,
     applyData: setData,
+    tailoredByJob,
+    setTailored,
   };
   const { jobs, profile, tasks } = data;
   const name = profile.name || "Your profile",

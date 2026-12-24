@@ -6,6 +6,7 @@ import {
   norm,
   day,
   sourceFor,
+  jobSchema,
   type Data,
   type Job,
   type Profile,
@@ -945,37 +946,95 @@ function parseAlert(
 }
 
 const PORTAL_SKIP_PATH_RE =
-  /\/(?:unsubscribe|optout|preferences|settings|login|signin|register|signup|privacy|terms|contact|faq|frequently-asked|blog|about|help)(?:\/|$|\?)/i;
+  /\/(?:unsubscribe[^/]*|opt-?out[^/]*|preferences|manage-preferences|settings|login|sign-?in|register|sign-?up|privacy[^/]*|terms[^/]*|contact[^/]*|faq|frequently-asked[^/]*|blog|about[^/]*|help[^/]*|search|categor(?:y|ies)|employer(?:s)?|compan(?:y|ies)|my-?profile|profile|dashboard|applications?|saved-?jobs?|notifications?|job-?alerts?|alerts?|forgot-?password|reset-?password)(?:\/|$)/i;
 
-function isSupportedPortalListingUrl(rawUrl: string): boolean {
+const PORTAL_SKIP_QUERY_RE =
+  /[?&](?:action|type|mode|page)=(?:unsubscribe|optout|opt-out|manage_preferences|login|signin|privacy|terms)\b|[?&]unsubscribe=/i;
+
+const PORTAL_DOMAINS = [
+  "merojob.com",
+  "kumarijob.com",
+  "jobsnepal.com",
+  "jobaxle.com",
+  "rollingnexus.com",
+] as const;
+
+const GENERIC_CTA_RE =
+  /^(?:apply|view|click|here|job|jobs|details|see|read|open|learn)(?:\s+(?:now|job|more|details|here|listing|opening|position|role))*$/i;
+
+function safePortalUrl(rawUrl: string): string | null {
   try {
+    if (!rawUrl || /\s/.test(rawUrl)) return null;
     const u = new URL(rawUrl);
-    if (u.protocol !== "https:") return false;
-    const host = u.hostname.toLowerCase().replace(/^www\./, "");
+    if (u.protocol !== "https:" || u.username || u.password) return null;
+    const host = u.hostname.toLowerCase();
     const path = u.pathname.replace(/\/+$/, "");
-    if (!path || PORTAL_SKIP_PATH_RE.test(path)) return false;
-    if (host === "linkedin.com" || host.endsWith(".linkedin.com")) {
-      return /^\/jobs\/view\/\d+/i.test(path);
+    if (!path || PORTAL_SKIP_PATH_RE.test(path) || PORTAL_SKIP_QUERY_RE.test(u.search)) {
+      return null;
     }
-    return [
-      "merojob.com",
-      "kumarijob.com",
-      "jobsnepal.com",
-      "jobaxle.com",
-      "rollingnexus.com",
-    ].some((d) => host === d || host.endsWith("." + d));
+    const isLinkedIn = host === "linkedin.com" || host === "www.linkedin.com";
+    const isNepalPortal = PORTAL_DOMAINS.some(
+      (d) => host === d || host === "www." + d,
+    );
+    if (!isLinkedIn && !isNepalPortal) return null;
+    if (isLinkedIn && !/^\/jobs\/view\/\d+/i.test(path)) return null;
+
+    if (jobSchema.shape.url.safeParse(rawUrl).success) return rawUrl;
+    const trimmed = `https://${canonical(rawUrl)}`;
+    return jobSchema.shape.url.safeParse(trimmed).success ? trimmed : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
-function stripEmailHtml(html: string): string {
-  return html
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
+function isSupportedPortalListingUrl(rawUrl: string): boolean {
+  return safePortalUrl(rawUrl) !== null;
+}
+
+function slugTitleFromUrl(rawUrl: string): string {
+  try {
+    const segs = new URL(rawUrl).pathname
+      .split("/")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const last = segs[segs.length - 1] || "";
+    if (!last) return "";
+    if (/^\d+$/.test(last)) return `#${last}`;
+    const words = last
+      .replace(/[-_]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    return words
+      ? words.replace(/\b\w/g, (c) => c.toUpperCase()).slice(0, 140)
+      : "";
+  } catch {
+    return "";
+  }
+}
+
+function decodeHtmlEntities(s: string): string {
+  return s
     .replace(/&nbsp;/gi, " ")
     .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&ndash;/gi, "-")
+    .replace(/&mdash;/gi, "—")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&#(\d+);/g, (_, n) => {
+      const code = Number(n);
+      return code >= 32 && code <= 8212 ? String.fromCharCode(code) : " ";
+    });
+}
+
+function stripEmailHtml(html: string): string {
+  return decodeHtmlEntities(
+    html
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+      .replace(/<[^>]+>/g, " "),
+  )
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -999,7 +1058,7 @@ export function parseGmailAlertMessage(
   const candidates: { url: string; label: string }[] = [];
   const anchorRe = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   for (const m of htmlText.matchAll(anchorRe)) {
-    const url = m[1].replace(/&amp;/g, "&").trim();
+    const url = decodeHtmlEntities(m[1]).trim();
     const label = stripEmailHtml(m[2]).slice(0, 160);
     candidates.push({ url, label });
   }
@@ -1010,30 +1069,40 @@ export function parseGmailAlertMessage(
   }
 
   const plainSummary = stripEmailHtml(htmlText || plainText).slice(0, 1200);
+  const cleanSubject = subject.replace(/^fwd:\s*/i, "").trim().slice(0, 140);
   let idx = 0;
   for (const c of candidates) {
-    if (!isSupportedPortalListingUrl(c.url)) continue;
-    const urlKey = canonical(c.url);
+    const safeUrl = safePortalUrl(c.url);
+    if (!safeUrl) continue;
+    const urlKey = canonical(safeUrl);
     if (!urlKey || seenUrls.has(urlKey)) continue;
     seenUrls.add(urlKey);
 
-    const src = sourceFor(c.url) || "Gmail";
+    const src = sourceFor(safeUrl) || "Gmail";
     let title = c.label;
     let company = src;
-    const dashParts = c.label.split(/\s+[-–|]\s+/);
+    const dashParts = c.label.split(/\s+[-–—|]\s+/);
     if (dashParts.length >= 2 && dashParts[0].trim().length >= 3) {
       title = dashParts[0].trim().slice(0, 160);
       company = dashParts[1].trim().slice(0, 120);
     }
-    if (!title || /^(apply|view|click|here|job|details)$/i.test(title)) {
-      title = subject.replace(/^fwd:\s*/i, "").trim().slice(0, 160) || `${src} vacancy`;
+    if (!title || GENERIC_CTA_RE.test(title)) {
+      const slug = slugTitleFromUrl(safeUrl);
+      if (slug && !slug.startsWith("#")) {
+        title = slug;
+      } else {
+        title = `${cleanSubject || src + " vacancy"}${slug ? " " + slug : ""}`.slice(
+          0,
+          160,
+        );
+      }
     }
 
     results.push({
       value: {
         id: `mail-${messageId}-${idx++}`,
         source: src,
-        url: c.url,
+        url: safeUrl,
         company,
         title,
         location: "Kathmandu, Nepal",

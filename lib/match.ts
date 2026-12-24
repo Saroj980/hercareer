@@ -632,6 +632,10 @@ export function assembleTailoredDocuments(
   };
 }
 
+export function prepareDocumentExport(text: string, isCustom: boolean): string {
+  return isCustom ? text.trim() : text;
+}
+
 export function fingerprint(text: string) {
   let n = 0;
   for (let i = 0; i < text.length; i++)

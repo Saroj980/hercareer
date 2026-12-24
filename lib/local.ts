@@ -118,3 +118,11 @@ export function buildBookmarkletHref(origin: string): string {
   const code = `(()=>{try{const t=(window.getSelection()?.toString()||document.body?.innerText||"").trim().slice(0,6000);const d=JSON.stringify({url:location.href,text:t});const b=new TextEncoder().encode(d);let s="";for(let i=0;i<b.length;i++)s+=String.fromCharCode(b[i]);const e=btoa(s).replace(/\\+/g,"-").replace(/\\//g,"_").replace(/=+$/,"");window.open(${JSON.stringify(targetPrefix)}+e,"_blank","noopener");}catch{}})();`;
   return `javascript:${code}`;
 }
+
+export function attachBookmarkletHref(
+  el: { setAttribute(name: string, value: string): void } | null,
+  origin: string,
+): void {
+  if (!el) return;
+  el.setAttribute("href", buildBookmarkletHref(origin));
+}

@@ -10,7 +10,14 @@ import {
   jobSchema,
   actionSchema,
 } from "../lib/model";
-import { assess, generate, manual, atsKeywordsSummary } from "../lib/match";
+import {
+  assess,
+  generate,
+  manual,
+  atsKeywordsSummary,
+  fingerprint,
+  prepareDocumentExport,
+} from "../lib/match";
 import {
   account,
   seal,
@@ -273,4 +280,80 @@ test("ATS keyword summary lists matched verified skills and missing gaps without
   assert.ok(summary.missing.includes("Jira"));
   assert.ok(!summary.matched.includes("Jira"));
   assert.ok(summary.coverageNote.length > 0);
+});
+test("claimsLearningSkill blocks SKILLS IN PROGRESS bypass on CV and avoids false positive on Target role title", () => {
+  const customCv =
+    "Maya Shah\nKathmandu | maya@example.org | Sample phone\nSUMMARY\nCustomer service specialist.";
+  const jiraJob = {
+    ...j,
+    id: "jira-job-1",
+    title: "Jira Support Specialist",
+    company: "Orbit Nepal",
+  };
+  const dJira = {
+    ...d,
+    jobs: [jiraJob, ...d.jobs],
+    profile: { ...p, learningSkills: "Power BI, Jira" },
+  };
+  // Bypass attempt via SKILLS IN PROGRESS header in CV customContent must throw
+  assert.throws(() =>
+    validate(
+      {
+        type: "document",
+        kind: "CV",
+        jobId: jiraJob.id,
+        approved: true,
+        fingerprint: "fp1",
+        customContent: customCv + "\nSKILLS IN PROGRESS\nProficient in Power BI",
+      },
+      dJira,
+    ),
+  );
+  // Target role header matching job.title containing a learning skill must NOT false-positive
+  assert.doesNotThrow(() =>
+    validate(
+      {
+        type: "document",
+        kind: "CV",
+        jobId: jiraJob.id,
+        approved: true,
+        fingerprint: "fp1",
+        customContent: `Target role • Jira Support Specialist at Orbit Nepal\n${customCv}`,
+      },
+      dJira,
+    ),
+  );
+  // Unrelated claim of Jira elsewhere in CV must still throw
+  assert.throws(() =>
+    validate(
+      {
+        type: "document",
+        kind: "CV",
+        jobId: jiraJob.id,
+        approved: true,
+        fingerprint: "fp1",
+        customContent: `Target role • Jira Support Specialist at Orbit Nepal\nSKILLS\nJira, CRM\n${customCv}`,
+      },
+      dJira,
+    ),
+  );
+});
+test("prepareDocumentExport trims customContent before computing fingerprint to match server validation", () => {
+  const raw = "  \nMaya Shah\nCustomer support CV text for export verification.\n\n ";
+  const prepared = prepareDocumentExport(raw, true);
+  const parsed = actionSchema.parse({
+    type: "document",
+    kind: "CV",
+    jobId: j.id,
+    approved: true,
+    fingerprint: fingerprint(prepared),
+    customContent: prepared,
+  });
+  assert.equal(parsed.type, "document");
+  if (parsed.type === "document") {
+    assert.equal(
+      fingerprint(parsed.customContent || ""),
+      fingerprint(prepared),
+    );
+  }
 });

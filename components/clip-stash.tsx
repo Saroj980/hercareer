@@ -23,3 +23,4 @@ export function ClipStash() {
   }, []);
   return null;
 }
+

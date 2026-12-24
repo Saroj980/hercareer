@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { sample } from "../lib/sample";
 import {
   parseQuickJobImport,
@@ -7,6 +9,7 @@ import {
   roleSearches,
   profileSchema,
   profileIssue,
+  jobSchema,
 } from "../lib/model";
 import {
   isSafePublicHttpsUrl,
@@ -17,6 +20,7 @@ import {
   scanPublicFeedOrCareerPage,
   scanAllPublicSources,
   extractJobFromText,
+  fetchRemotiveJobs,
 } from "../lib/agent";
 import {
   assess,
@@ -28,7 +32,12 @@ import {
 } from "../lib/match";
 import { account, nonce, seal, unpack } from "../lib/security";
 import { oauthConfigured, sealTokenState } from "../lib/server";
-import { decodeClipPayload, buildBookmarkletHref } from "../lib/local";
+import {
+  decodeClipPayload,
+  buildBookmarkletHref,
+  attachBookmarkletHref,
+} from "../lib/local";
+import { AgentPanel, Studio } from "../components/panels";
 import {
   hasDriveScope,
   hasGmailScope,
@@ -751,4 +760,163 @@ test("decodeClipPayload decodes UTF-8 base64url clip hash and rejects malformed 
   );
   assert.ok(!href.includes("AIza"));
   assert.ok(!href.includes("SESSION_SECRET"));
+});
+
+test("AgentPanel avoids React 19 javascript: URL sanitization block and attaches bookmarklet via DOM ref helper", () => {
+  const d = sample();
+  const mockControls: any = {
+    data: d,
+    demo: false,
+    offline: false,
+    save: async () => true,
+    go: () => {},
+    report: () => {},
+    refresh: async () => {},
+    applyData: () => {},
+  };
+  const html = renderToStaticMarkup(
+    React.createElement(AgentPanel, { c: mockControls }),
+  );
+  assert.ok(!html.includes("React has blocked a javascript: URL"));
+  assert.ok(html.includes('href="#clip-bookmarklet"'));
+
+  let attachedName = "";
+  let attachedVal = "";
+  attachBookmarkletHref(
+    {
+      setAttribute(name: string, val: string) {
+        attachedName = name;
+        attachedVal = val;
+      },
+    },
+    "https://hercareervercel.vercel.app",
+  );
+  assert.equal(attachedName, "href");
+  assert.ok(attachedVal.startsWith("javascript:"));
+});
+
+test("Studio renders printable .paper div for tailored CV and preserves tailored cover letter across switches", () => {
+  const d = sample();
+  const job = d.jobs[0];
+  const mockControls: any = {
+    data: d,
+    demo: false,
+    offline: false,
+    save: async () => true,
+    go: () => {},
+    report: () => {},
+    refresh: async () => {},
+    applyData: () => {},
+    tailoredByJob: {
+      [job.id]: {
+        cv: "TAILORED_CV_DIRECT_PAPER_CONTENT",
+        coverLetter: "TAILORED_LETTER_PERSISTED_ACROSS_NAV",
+        factualityNotes: ["Verified CRM facts only"],
+        track: "auto",
+      },
+    },
+    setTailored: () => {},
+  };
+  const cvHtml = renderToStaticMarkup(
+    React.createElement(Studio, { c: mockControls, kind: "CV", initial: job }),
+  );
+  assert.ok(
+    cvHtml.includes('<div class="paper">TAILORED_CV_DIRECT_PAPER_CONTENT</div>') ||
+      cvHtml.includes('class="paper approved">TAILORED_CV_DIRECT_PAPER_CONTENT</div>'),
+  );
+  const letterHtml = renderToStaticMarkup(
+    React.createElement(Studio, { c: mockControls, kind: "Letter", initial: job }),
+  );
+  assert.ok(letterHtml.includes("TAILORED_LETTER_PERSISTED_ACROSS_NAV"));
+});
+
+test("Gmail portal parser rejects oversized, credentialed, footer, auth, category, and arbitrary subdomain links while disambiguating generic CTAs", () => {
+  const longQuery = "x".repeat(1650);
+  const html = `
+    <html><body>
+      <a href="https://merojob.com/privacy-policy">Privacy</a>
+      <a href="https://merojob.com/terms-of-service">Terms</a>
+      <a href="https://merojob.com/unsubscribe-all">Unsubscribe All</a>
+      <a href="https://merojob.com/action?type=unsubscribe">Opt out</a>
+      <a href="https://merojob.com/search?q=support">Search</a>
+      <a href="https://merojob.com/employer/worldlink">Employer</a>
+      <a href="https://blog.merojob.com/career-tips">Blog</a>
+      <a href="https://www.kumarijob.com/forgot-password">Forgot</a>
+      <a href="https://user:secret@merojob.com/secret-role-1">Creds</a>
+      <a href="https://merojob.com/long-role-1?extra=${longQuery}">Long URL Role</a>
+      <a href="https://merojob.com/customer-support-101">Apply Now</a>
+      <a href="https://merojob.com/admin-assistant-202">Apply Now</a>
+      <a href="https://www.jobsnepal.com/lead-303">Support &amp; Ops &#39;Lead&#39; &ndash; Orbit</a>
+    </body></html>
+  `;
+  const parsed = parseGmailAlertMessage(
+    "alerts@merojob.com",
+    "Daily Alert",
+    "",
+    html,
+    "msg-filter",
+    "anisha@example.org",
+  );
+  assert.equal(parsed.length, 3);
+  assert.notEqual(parsed[0].pairKey, parsed[1].pairKey);
+  assert.ok(parsed[2].value.title.includes("'Lead'"));
+  for (const item of parsed) {
+    assert.ok(jobSchema.shape.url.safeParse(item.value.url).success);
+  }
+});
+
+test("fetchRemotiveJobs rejects country-restricted Remote locations like Remote - US Only", async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        jobs: [
+          {
+            id: 1,
+            title: "Customer Support US",
+            company_name: "USCorp",
+            candidate_required_location: "Remote - US Only",
+            url: "https://remotive.com/remote-jobs/us-only-1",
+            description: "US shifts only.",
+          },
+          {
+            id: 2,
+            title: "Customer Support Global",
+            company_name: "GlobalCorp",
+            candidate_required_location: "Worldwide",
+            url: "https://remotive.com/remote-jobs/global-2",
+            description: "Worldwide remote role.",
+          },
+        ],
+      }),
+      { status: 200 },
+    )) as typeof fetch;
+  try {
+    const jobs = await fetchRemotiveJobs();
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0].company, "GlobalCorp");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("scanAllPublicSources runs career targets concurrently instead of sequentially", async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("remotive.com") || url.includes("himalayas.app")) {
+      return new Response(JSON.stringify({ jobs: [] }), { status: 200 });
+    }
+    await new Promise((r) => setTimeout(r, 120));
+    return new Response("<html><body>No openings</body></html>", { status: 200 });
+  }) as typeof fetch;
+  try {
+    const started = Date.now();
+    const res = await scanAllPublicSources(sample().profile);
+    const elapsed = Date.now() - started;
+    assert.equal(res.sourceReport.length, 7);
+    assert.ok(elapsed < 400, `Expected concurrent scan < 400ms, got ${elapsed}ms`);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

@@ -326,9 +326,12 @@ export function validProfile(p: Profile) {
 export function claimsLearningSkill(
   content: string,
   learningSkills: string,
+  ignoreLearningSection = false,
 ): string | null {
   if (!learningSkills.trim() || !content.trim()) return null;
-  const body = content.replace(/SKILLS IN PROGRESS[\s\S]*?(?=\n[A-Z]{3,}|\s*$)/g, "");
+  const body = ignoreLearningSection
+    ? content.replace(/^SKILLS IN PROGRESS\b[\s\S]*?(?=\n[A-Z]{3,}\b|$)/gm, "")
+    : content;
   const items = learningSkills
     .split(/[,;\n]/)
     .map((s) => s.trim())
@@ -350,8 +353,26 @@ export function validate(a: Action, d: Data) {
     a.customContent &&
     (a.kind === "CV" || a.kind === "Letter")
   ) {
+    const job = d.jobs.find((x) => x.id === a.jobId);
+    let checkedContent = a.customContent;
+    if (job) {
+      const targetHeader = `Target role • ${job.title} at ${job.company}`;
+      checkedContent = checkedContent.split(targetHeader).join(" ");
+      if (job.title.trim().split(/\s+/).length >= 2) {
+        const escapedTitle = job.title
+          .trim()
+          .replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        checkedContent = checkedContent.replace(
+          new RegExp(
+            `(?:^|[^\\p{L}\\p{N}])${escapedTitle}(?:$|[^\\p{L}\\p{N}])`,
+            "giu",
+          ),
+          " ",
+        );
+      }
+    }
     const hit = claimsLearningSkill(
-      a.customContent,
+      checkedContent,
       d.profile.learningSkills || "",
     );
     if (hit) {
