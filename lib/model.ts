@@ -186,6 +186,7 @@ export const actionSchema = z.discriminatedUnion("type", [
     track: z.enum(tracks).optional(),
     approved: z.literal(true),
     fingerprint: z.string().max(100),
+    customContent: z.string().trim().min(40).max(25000).optional(),
   }),
   z.object({ type: z.literal("setup_workspace") }),
   z.object({ type: z.literal("sync_gmail") }),
@@ -322,10 +323,40 @@ export function profileIssue(p: Profile): string {
 export function validProfile(p: Profile) {
   return !profileIssue(p);
 }
+export function claimsLearningSkill(
+  content: string,
+  learningSkills: string,
+): string | null {
+  if (!learningSkills.trim() || !content.trim()) return null;
+  const body = content.replace(/SKILLS IN PROGRESS[\s\S]*?(?=\n[A-Z]{3,}|\s*$)/g, "");
+  const items = learningSkills
+    .split(/[,;\n]/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2);
+  for (const item of items) {
+    const escaped = item.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped}(?:$|[^\\p{L}\\p{N}])`, "iu");
+    if (re.test(body)) return item;
+  }
+  return null;
+}
 export function validate(a: Action, d: Data) {
   if (a.type === "profile" && a.value.verified) {
     const issue = profileIssue(a.value);
     if (issue) throw Error(issue);
+  }
+  if (
+    a.type === "document" &&
+    a.customContent &&
+    (a.kind === "CV" || a.kind === "Letter")
+  ) {
+    const hit = claimsLearningSkill(
+      a.customContent,
+      d.profile.learningSkills || "",
+    );
+    if (hit) {
+      throw Error(`Remove learning skill "${hit}" before exporting.`);
+    }
   }
   if (a.type === "job") {
     const j = a.value;
@@ -511,3 +542,72 @@ export const prioritySkillsGuide = [
     url: "https://learn.microsoft.com/",
   },
 ] as const;
+
+export function trendingSearchLinks(): readonly {
+  label: string;
+  url: string;
+  group: "portal" | "facebook";
+}[] {
+  return [
+    {
+      label: "Merojob · Customer Support / CRM",
+      url: "https://merojob.com/search/?q=customer+support",
+      group: "portal",
+    },
+    {
+      label: "Merojob · Admin / Office Operations",
+      url: "https://merojob.com/search/?q=admin+assistant",
+      group: "portal",
+    },
+    {
+      label: "Kumari Job · Customer Service",
+      url: "https://www.kumarijob.com/search?q=customer+support",
+      group: "portal",
+    },
+    {
+      label: "JobsNepal · Support & Admin",
+      url: "https://www.jobsnepal.com/search?q=customer+support",
+      group: "portal",
+    },
+    {
+      label: "JobAxle · IT / Support",
+      url: "https://jobaxle.com/jobs?q=support",
+      group: "portal",
+    },
+    {
+      label: "LinkedIn · Kathmandu Customer & Ops",
+      url: "https://www.linkedin.com/jobs/search/?keywords=Customer%20Support%20OR%20CRM%20OR%20Operations&location=Kathmandu%2C%20Nepal",
+      group: "portal",
+    },
+    {
+      label: "Google · Past 7 Days Nepal Portals",
+      url:
+        "https://www.google.com/search?q=" +
+        encodeURIComponent(
+          '(site:merojob.com OR site:kumarijob.com OR site:jobsnepal.com OR site:jobaxle.com) "Kathmandu" ("Customer Support" OR "CRM" OR "Admin" OR "Operations")',
+        ) +
+        "&tbs=qdr:w",
+      group: "portal",
+    },
+    {
+      label: "Facebook Posts · Kathmandu Customer Support / CRM",
+      url:
+        "https://www.google.com/search?q=" +
+        encodeURIComponent(
+          'site:facebook.com "Kathmandu" ("hiring" OR "vacancy") ("customer support" OR "customer service" OR "CRM" OR "operations")',
+        ) +
+        "&tbs=qdr:m",
+      group: "facebook",
+    },
+    {
+      label: "Facebook Posts · Kathmandu Admin / IT Support",
+      url:
+        "https://www.google.com/search?q=" +
+        encodeURIComponent(
+          'site:facebook.com "Kathmandu" ("hiring" OR "vacancy") ("admin" OR "office assistant" OR "IT support" OR "receptionist")',
+        ) +
+        "&tbs=qdr:m",
+      group: "facebook",
+    },
+  ];
+}

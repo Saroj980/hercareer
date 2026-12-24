@@ -174,7 +174,7 @@ test("Starter job leads are valid and remain unverified", () => {
 test("A learning label cannot be turned into a skill by confirming the profile", () => {
   assert.equal(generate("CV", { ...p, skills: "Learning Zendesk" }, j), "");
 });
-import { sourceFor } from "../lib/model";
+import { sourceFor, claimsLearningSkill, trendingSearchLinks } from "../lib/model";
 test("Source adapter identifies exact host, supports external employers", () => {
   assert.equal(sourceFor("https://www.kumarijob.com/job"), "Kumari Job");
   assert.equal(
@@ -187,4 +187,73 @@ test("Low pay is a reason to check, not an exclusion", () => {
   const below = assess({ ...j, salary: "NPR 12,000–16,000 monthly" }, p);
   assert.ok(below.preferences.some((x) => x.includes("below")));
   assert.equal(below.band, assess(j, p).band);
+});
+test("Custom CV export rejects learningSkills leakage and accepts verified tailored text", () => {
+  const customCv =
+    "Maya Shah\nKathmandu | maya@example.org | Sample phone\nSUMMARY\nCustomer service and CRM operations specialist.";
+  assert.ok(
+    actionSchema.safeParse({
+      type: "document",
+      kind: "CV",
+      jobId: j.id,
+      approved: true,
+      fingerprint: "fp1",
+      customContent: customCv,
+    }).success,
+  );
+  assert.ok(
+    !actionSchema.safeParse({
+      type: "document",
+      kind: "CV",
+      jobId: j.id,
+      approved: true,
+      fingerprint: "fp1",
+      customContent: "too short",
+    }).success,
+  );
+  const withLearning = {
+    ...d,
+    profile: { ...p, learningSkills: "Power BI, Jira Service Management" },
+  };
+  assert.equal(claimsLearningSkill(customCv, "Power BI, Jira"), null);
+  assert.equal(
+    claimsLearningSkill(customCv + "\nSKILLS: CRM, Power BI", "Power BI, Jira"),
+    "Power BI",
+  );
+  assert.throws(() =>
+    validate(
+      {
+        type: "document",
+        kind: "CV",
+        jobId: j.id,
+        approved: true,
+        fingerprint: "fp1",
+        customContent: customCv + "\nExperienced in Power BI reporting.",
+      },
+      withLearning,
+    ),
+  );
+  assert.doesNotThrow(() =>
+    validate(
+      {
+        type: "document",
+        kind: "CV",
+        jobId: j.id,
+        approved: true,
+        fingerprint: "fp1",
+        customContent: customCv,
+      },
+      withLearning,
+    ),
+  );
+});
+test("Trending search launchers cover Nepal portals and Facebook Kathmandu hiring queries", () => {
+  const links = trendingSearchLinks();
+  assert.ok(links.some((l) => l.group === "portal" && l.url.includes("merojob.com")));
+  assert.ok(links.some((l) => l.group === "portal" && l.url.includes("kumarijob.com")));
+  assert.ok(links.some((l) => l.group === "portal" && l.url.includes("jobsnepal.com")));
+  assert.ok(links.some((l) => l.group === "facebook" && l.url.includes("facebook.com")));
+  for (const item of links) {
+    assert.ok(item.url.startsWith("https://"));
+  }
 });
